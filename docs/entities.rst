@@ -103,6 +103,17 @@ There are four core field markers:
        description: Opt[str]
        _cache:      Local[dict]   # in-memory only
 
+For static type checkers, reading an ``Opt[T]`` attribute from an instance gives
+``T | None``, so you have to handle the missing value.  The exceptions are
+``Opt[str]`` and ``Opt[LongStr]``: they store an empty string instead of
+``NULL`` by default and are typed as ``str`` and ``LongStr``.
+
+.. code-block:: python
+
+   class Order(Entity):
+       note:         Opt[str]        # order.note is str
+       cancelled_at: Opt[datetime]   # order.cancelled_at is datetime | None
+
 Python types map to SQL column types as follows:
 
 .. list-table::

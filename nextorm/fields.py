@@ -490,11 +490,13 @@ class PK[T: PkValue](Marker[T]):
 class Field[T](Marker[T]):
     """Generic base for all persistent scalar-field markers (:class:`Req`, :class:`Opt`).
 
-    Provides the descriptor protocol stubs seen by the type checker:
+    Provides the descriptor protocol stubs seen by the type checker.  The subclasses
+    add ``__get__`` with the type of the value read from an instance:
 
     - Class-level access (``Product.name``) → :class:`~nextorm.expr.ColumnExpr`
       for use in query predicates.
-    - Instance-level access (``product.name``) → the stored value of type ``T``.
+    - Instance-level access (``product.name``) → the stored value
+      (:class:`Req`: ``T``; :class:`Opt`: ``T | None``).
 
     At runtime :class:`~nextorm.entity.EntityMeta` replaces every ``Field``
     annotation with a :class:`FieldDescriptor`, so these ``__get__``/``__set__``
@@ -504,13 +506,6 @@ class Field[T](Marker[T]):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._options = kwargs
         self._args = args  # positional args resolved later by EntityMeta using inner_type
-
-    @overload
-    def __get__(self, obj: None, owner: type) -> ColumnExpr: ...
-    @overload
-    def __get__(self, obj: Any, owner: type | None) -> T: ...
-    def __get__(self, obj: Any, owner: type | None = None) -> T | ColumnExpr:
-        raise NotImplementedError
 
     def __set__(self, obj: Any, value: object) -> None:
         raise NotImplementedError
@@ -571,6 +566,13 @@ class Req[T: AttrValue](Field[T]):
     def __class_getitem__(cls, item: type[T]) -> type[Req[T]]:
         return field_class_getitem(cls, item, "Req")
 
+    @overload
+    def __get__(self, obj: None, owner: type) -> ColumnExpr: ...
+    @overload
+    def __get__(self, obj: Any, owner: type | None) -> T: ...
+    def __get__(self, obj: Any, owner: type | None = None) -> T | ColumnExpr:
+        raise NotImplementedError
+
 
 class Opt[T: OptAttrValue](Field[T]):
     """Optional (nullable) persistent field — value may be ``None``.
@@ -590,10 +592,27 @@ class Opt[T: OptAttrValue](Field[T]):
     All options accepted by :class:`Req` are available on ``Opt`` as well,
     except ``primary_key`` (use :class:`PK` for that) and ``auto`` (not
     meaningful for optional fields).
+
+    **Typing:** reading an ``Opt[T]`` attribute from an instance is typed as
+    ``T | None``, so type checkers make you handle the missing value.  The
+    exception are ``Opt[str]`` and ``Opt[LongStr]``, which are typed as ``str``
+    and ``LongStr``, because they store an empty string instead of ``NULL`` by
+    default.
     """
 
     def __class_getitem__(cls, item: type[T]) -> type[Opt[T]]:
         return field_class_getitem(cls, item, "Opt")
+
+    @overload
+    def __get__(self, obj: None, owner: type) -> ColumnExpr: ...
+    @overload
+    def __get__(self: Opt[LongStr], obj: Any, owner: type | None) -> LongStr: ...
+    @overload
+    def __get__(self: Opt[str], obj: Any, owner: type | None) -> str: ...
+    @overload
+    def __get__(self, obj: Any, owner: type | None) -> T | None: ...
+    def __get__(self: Opt[Any], obj: Any, owner: type | None = None) -> object:
+        raise NotImplementedError
 
 
 # ---------------------------------------------------------------------------

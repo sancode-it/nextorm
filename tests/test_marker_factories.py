@@ -286,6 +286,12 @@ def test_field_get_raises_not_implemented() -> None:
         marker.__get__(object(), type)
 
 
+def test_opt_get_raises_not_implemented() -> None:
+    marker = Opt[int]()
+    with pytest.raises(NotImplementedError):
+        marker.__get__(object(), type)
+
+
 def test_field_set_raises_not_implemented() -> None:
     marker = Req[str]()
     with pytest.raises(NotImplementedError):

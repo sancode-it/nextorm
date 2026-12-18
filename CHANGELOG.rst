@@ -4,6 +4,14 @@ Changelog
 0.5.2 — Unreleased
 ------------------
 
+**Type fixes:**
+
+- Reading an ``Opt[T]`` attribute from an entity instance is now typed as
+  ``T | None`` instead of ``T``, so type checkers no longer report false
+  "unreachable" errors on checks like ``order.cancelled_at is None``.
+  ``Opt[str]`` and ``Opt[LongStr]`` keep their type, as they store an empty
+  string instead of ``NULL`` by default.
+
 **Fixes:**
 
 - ``QuerySet.filter()``, ``AsyncQuerySet.filter()``,
