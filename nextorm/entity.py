@@ -297,7 +297,7 @@ class FieldDescriptor[T: OptAttrValue]:
             is_enum = isinstance(self._py_type, type) and issubclass(self._py_type, _enum_lib.Enum)  # noqa: E731 # pyright: ignore[reportUnnecessaryIsInstance]
             if is_enum and not isinstance(value, self._py_type):
                 raw = value.value if isinstance(value, _enum_lib.Enum) else value
-                value = self._py_type(raw)  # type: ignore[misc,call-arg,arg-type]
+                value = self._py_type(raw)  # type: ignore[call-arg,arg-type]
             # autostrip: strip whitespace from string values
             if spec.autostrip and isinstance(value, str):
                 value = cast("T", value.strip())

@@ -56,7 +56,7 @@ class MariaDBSyncCursor(SyncCursor):
 
     @property
     def description(self) -> Sequence[tuple[str, Any, Any, Any, Any, Any, Any]] | None:
-        return self._cursor.description  # type: ignore[return-value]
+        return self._cursor.description
 
     @property
     def rowcount(self) -> int:
