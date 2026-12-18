@@ -1169,6 +1169,24 @@ async def test_async_filter_kwargs_mixed_with_conditions() -> None:
         assert results[0].name == "alice"
 
 
+async def test_async_filter_kwargs_relation() -> None:
+    """AsyncQuerySet.filter(relation=entity) translates the relation to its FK column."""
+    async with AsyncDatabase(entities=[AsyncUser, AsyncPostA]) as db:
+        await db.bind("sqlite", ":memory:")
+        await db.generate_mapping(create_tables=True)
+        alice = AsyncUser(name="alice", age=30)
+        bob = AsyncUser(name="bob", age=25)
+        await db.asave(alice)
+        await db.asave(bob)
+        await db.asave(AsyncPostA(title="by-alice", author=alice))
+        await db.asave(AsyncPostA(title="by-bob", author=bob))
+
+        by_entity = await db.aselect(AsyncPostA).filter(author=alice).fetch_all()
+        assert [p.title for p in by_entity] == ["by-alice"]
+        by_pk = await db.aselect(AsyncPostA).filter(author=bob.id, title="by-bob").fetch_all()
+        assert [p.title for p in by_pk] == ["by-bob"]
+
+
 async def test_async_where_uses_decompilation() -> None:
     """AsyncQuerySet.where() uses bytecode decompilation for M2M/bool patterns."""
     async with AsyncDatabase(entities=[AsyncUser]) as db:

@@ -1,6 +1,17 @@
 Changelog
 =========
 
+0.5.2 — Unreleased
+------------------
+
+**Fixes:**
+
+- ``QuerySet.filter()``, ``AsyncQuerySet.filter()``,
+  ``RelatedCollection.filter()`` and ``RelatedCollection.select()`` now
+  translate a keyword naming a to-one relation (``items.select(product=pv)``)
+  to its foreign key column, like ``Entity.select()`` already did. Before,
+  they failed with ``no such column``.
+
 0.5.1 — 2026-10-17
 ------------------
 

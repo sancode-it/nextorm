@@ -346,14 +346,10 @@ class RelatedCollection[ET: Entity]:
             post.comments.filter(approved=True)
             post.comments.filter(Comment.score > 5, approved=True)
         """
-        from nextorm.sql.nodes import BinOp, ColumnRef, Param
-
         qs = self._build_queryset()
         for cond in conditions:
             qs = qs.filter(cond)
-        for field, value in kwargs.items():
-            qs = qs.filter(BinOp(ColumnRef(field), "=", Param(value=value)))
-        return qs
+        return qs.filter(**kwargs)
 
     def where(self, predicate: Callable[[Any], Any]) -> QuerySet[ET]:
         """Narrow results using a lambda predicate over a column proxy.
@@ -404,8 +400,6 @@ class RelatedCollection[ET: Entity]:
             # All combined
             post.comments.select(lambda c: c.score > 5, Comment.approved == True, spam=False)
         """
-        from nextorm.sql.nodes import BinOp, ColumnRef, Param  # noqa: PLC0415
-
         qs = self._build_queryset()
         if predicate is not None:
             from nextorm.generators import _apply_predicate  # noqa: PLC0415
@@ -414,9 +408,7 @@ class RelatedCollection[ET: Entity]:
             qs = _apply_predicate(qs, predicate, target_cls)
         for cond in conditions:
             qs = qs.filter(cond)
-        for field, value in kwargs.items():
-            qs = qs.filter(BinOp(ColumnRef(field), "=", Param(value=value)))
-        return qs
+        return qs.filter(**kwargs)
 
     def order_by(self, *items: Any) -> QuerySet[ET]:
         """Return an ordered :class:`~nextorm.query.QuerySet` for this collection."""

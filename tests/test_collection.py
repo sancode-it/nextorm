@@ -1172,3 +1172,41 @@ def test_add_raises_for_unsaved_owner(m2m_db: Database) -> None:
     col: RelatedCollection[Any] = RelatedCollection(art, ColArticle._relations_["tags"], m2m_db)
     with pytest.raises(RuntimeError, match="owner entity has no primary key"):
         col.add(tag)
+
+
+# ---------------------------------------------------------------------------
+# filter()/select() with a relation keyword (translated to the FK column)
+# ---------------------------------------------------------------------------
+
+
+def test_collection_filter_with_relation_kwarg(o2m_db: Database) -> None:
+    """filter(relation=entity) compares the relation's foreign key column."""
+    with db_session:
+        post = ColPost(title="Rel Filter")
+        other = ColPost(title="Rel Filter Other")
+    post.comments.add(ColComment(text="alpha"))
+    post.comments.add(ColComment(text="beta"))
+    assert len(post.comments.filter(post=post).fetch_all()) == 2
+    assert post.comments.filter(post=other).fetch_all() == []
+    assert len(post.comments.filter(post=post.id, text="beta").fetch_all()) == 1
+
+
+def test_collection_select_with_relation_kwarg(o2m_db: Database) -> None:
+    """select(relation=entity) compares the relation's foreign key column."""
+    with db_session:
+        post = ColPost(title="Rel Select")
+        other = ColPost(title="Rel Select Other")
+    post.comments.add(ColComment(text="alpha"))
+    assert len(post.comments.select(post=post).fetch_all()) == 1
+    assert post.comments.select(post=other).fetch_all() == []
+
+
+def test_queryset_filter_with_relation_kwarg(o2m_db: Database) -> None:
+    """QuerySet.filter(relation=entity) translates the relation to its FK column."""
+    with db_session:
+        post = ColPost(title="QS Rel Filter")
+        other = ColPost(title="QS Rel Filter Other")
+    post.comments.add(ColComment(text="alpha"))
+    other.comments.add(ColComment(text="beta"))
+    results = o2m_db.select(ColComment).filter(post=post).fetch_all()
+    assert [c.text for c in results] == ["alpha"]

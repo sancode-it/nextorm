@@ -502,12 +502,19 @@ class QuerySet[ET: Entity]:
 
             qs.filter(User.age >= 18, active=True)
             # → WHERE age >= 18 AND active = 1
+
+        A keyword naming a to-one relation compares its foreign key column
+        with the given entity (or primary key value)::
+
+            qs.filter(author=alice)
+            # → WHERE author_id = 1
         """
+        from nextorm.entity import _kwargs_to_filters  # noqa: PLC0415
+
         q = self._clone()
         for cond in conditions:
             q._where = cond if q._where is None else BinOp(q._where, "AND", cond)
-        for field, value in kwargs.items():
-            kw_cond = BinOp(ColumnRef(field), "=", _Param(value=value))
+        for kw_cond in _kwargs_to_filters(self._entity_class, kwargs):
             q._where = kw_cond if q._where is None else BinOp(q._where, "AND", kw_cond)
         return q
 

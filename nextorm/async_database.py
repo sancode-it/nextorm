@@ -48,6 +48,7 @@ from nextorm.entity import (
     Entity,
     EntityMeta,
     _entity_registry,
+    _kwargs_to_filters,
     _LazyType,
 )
 from nextorm.exceptions import MappingError, OptimisticCheckError
@@ -1259,12 +1260,13 @@ class AsyncQuerySet[ET: Entity]:
         """Async counterpart of :meth:`~nextorm.query.QuerySet.filter`.
 
         Keyword arguments are treated as equality shortcuts (``field=value``).
+        A keyword naming a to-one relation compares its foreign key column with
+        the given entity (or primary key value).
         """
         q = self._clone()
         for cond in conditions:
             q._where = cond if q._where is None else BinOp(q._where, "AND", cond)
-        for field, value in kwargs.items():
-            kw_cond = BinOp(ColumnRef(field), "=", Param(value=value))
+        for kw_cond in _kwargs_to_filters(self._entity_class, kwargs):
             q._where = kw_cond if q._where is None else BinOp(q._where, "AND", kw_cond)
         return q
 
