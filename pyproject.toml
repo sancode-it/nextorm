@@ -45,26 +45,26 @@ nextorm = "nextorm.migrations.cli:main"
 [dependency-groups]
 dev = [
     "pytest>=9.0",
-    "pytest-asyncio>=0.24",
+    "pytest-asyncio>=1.5",
     "pytest-cov>=6.0",
-    "pyright>=1.1",
-    "ruff>=0.9",
+    "pyright>=1.1.414",
+    "ruff>=0.17",
     "aiosqlite>=0.20",
-    "mypy>=1.20.0",
-    "psycopg[binary]>=3.3.3",
-    "PyMySQL>=1.1.2",
+    "mypy>=2.5.0",
+    "psycopg[binary]>=3.3",
+    "PyMySQL>=1.2.4",
     "asyncmy>=0.2.11",
-    "types-PyMySQL>=1.1.0.20251220",
-    "sphinx>=9.1.0",
+    "types-PyMySQL>=1.2.4.20261216",
+    "sphinx>=9.1",
     "furo>=2025.12.19",
     "sphinx-copybutton>=0.5.2",
-    "sphinx-design>=0.7.0",
+    "sphinx-design>=0.8.0",
 ]
 
 [tool.pdm.scripts]
 test = {cmd = "pytest", help = "Run tests"}
-coverage = {cmd = "pytest --cov=nextorm --cov-report=term-missing", help = "Run tests with coverage"}
-coverage_html = {cmd = "pytest --cov=nextorm --cov-report=html", help = "Run tests with coverage"}
+coverage = {cmd = "pytest --cov", help = "Run tests with coverage"}
+coverage_html = {cmd = "pytest --cov --cov-report=html", help = "Run tests with coverage"}
 typecheck = {composite = ["pyright", "mypy"], help = "Run all type checkers"}
 pyright = {cmd = "pyright", help = "Run pyright type checker"}
 mypy = {cmd = "mypy", help = "Run mypy type checker"}
