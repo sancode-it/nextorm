@@ -1,7 +1,12 @@
 Changelog
 =========
 
-0.5.2 — Unreleased
+0.5.3 — Unreleased
+------------------
+
+Nothing changed yet.
+
+0.5.2 — 2026-12-18
 ------------------
 
 **Type fixes:**
