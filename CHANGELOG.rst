@@ -31,6 +31,8 @@ Changelog
 
 **Tools:**
 
+- ``pdm verifytypes`` runs ``pyright --verifytypes`` and is part of
+  ``pdm typecheck``, so the CI fails when the public API is not fully typed.
 - CI: the new ``test-db`` job runs the whole test suite on Python 3.12–3.15
   with PostgreSQL and MariaDB service containers and requires 100% branch
   coverage on Python 3.14.

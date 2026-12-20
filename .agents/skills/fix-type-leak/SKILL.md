@@ -48,12 +48,11 @@ grep -rn 'type: ignore\|pyright: ignore' nextorm/
 
 ```bash
 # verifytypes checks public API type completeness (missing annotations, Any leaks)
-pdm pyright --verifytypes nextorm --ignoreexternal
+pdm verifytypes
 ```
 
-It does not report zero today (it lists "partially unknown" types, e.g. an
-unparameterized `ColumnExpr` or the `Entity` metaclass), so compare its output
-before and after your change instead of expecting a clean run.
+It must report no errors (it is part of `pdm typecheck`). Missing docstrings
+are only warnings. Use `--outputjson` to group the findings by kind.
 
 **Temporarily strip all suppression comments for diagnosis** (restore afterwards;
 pyright has no flag to ignore suppression comments globally):
@@ -114,6 +113,30 @@ class QuerySet[T]:
 # Good — if T must be an Entity subclass, bound it
 class QuerySet[ET: Entity]:
     def get(self) -> ET: ...
+```
+
+#### Attribute without a class-level annotation
+
+`self.name = name` in `__init__` (typically together with `__slots__`) makes
+`verifytypes` report `Type is missing type annotation and could be inferred
+differently by type checkers`. Worse, pyright then treats the whole class as
+ambiguous and every signature that mentions it as "partially unknown"
+(parameters, return types and even the metaclass of a class that uses it). One
+such attribute can cause dozens of findings, so fix these first. Declare the
+attribute at class level (valid with `__slots__`, an annotation creates no
+class attribute):
+
+```python
+class FieldInfo:
+    __slots__ = ("name", "py_type", "spec")
+
+    name: str
+    py_type: type
+    spec: FieldSpec
+
+    def __init__(self, name: str, py_type: type, spec: FieldSpec) -> None:
+        self.name = name
+        ...
 ```
 
 #### Missing overload for multi-signature methods

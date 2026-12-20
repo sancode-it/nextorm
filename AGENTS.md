@@ -30,8 +30,9 @@ advanced/internal use only.
 | `pdm test` | `pytest` | Run the full test suite |
 | `pdm coverage` | `pytest --cov` | Tests + branch coverage report (see `[tool.coverage]` in `pyproject.toml`) |
 | `pdm coverage_html` | `pytest --cov --cov-report=html` | Coverage as an HTML report |
-| `pdm typecheck` | `pyright` then `mypy` | Run **both** type checkers |
+| `pdm typecheck` | `pyright`, `mypy`, then `verifytypes` | Run **all** type checkers |
 | `pdm pyright` | `pyright` | Pyright only |
+| `pdm verifytypes` | `pyright --verifytypes nextorm --ignoreexternal` | Public API type completeness: no errors (missing docstrings are only warnings) |
 | `pdm mypy` | `mypy` | mypy only |
 | `pdm lint` | `ruff check .` | Ruff linter |
 | `pdm fix` | `ruff check --fix .` | Auto-fix linting issues |
@@ -290,7 +291,7 @@ set_sql_debug(True)
 ```bash
 pdm run fix      # ruff check + fix if possible — no errors
 pdm format       # ruff format — fix style
-pdm typecheck    # pyright + mypy — no errors
+pdm typecheck    # pyright + mypy + verifytypes — no errors
 pdm coverage     # pytest --cov — 100% branch coverage
 pdm docs-html    # sphinx-build — 0 warnings
 ```
