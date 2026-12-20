@@ -3,8 +3,9 @@
 NextORM is a modern Python ORM with async support, full type annotations, and a
 PonyORM-inspired query DSL. Minimum Python version: **3.12** (tested on 3.12–3.15 and PyPy3.12).
 
-**v0.2 API**: Field declarations use marker-call syntax (`Req(...)`, `Opt(...)`, `Single(...)`,
-`Set(...)`, `Local(...)`) instead of `FieldSpec`/`RelationSpec` class-body definitions.
+Fields are declared with an annotation and a marker call (`name: Req[str] = Req(...)`; likewise
+`Opt(...)`, `Single(...)`, `Set(...)`, `Local(...)`). `FieldSpec`/`RelationSpec` are for
+advanced/internal use only.
 
 ---
 
@@ -13,11 +14,11 @@ PonyORM-inspired query DSL. Minimum Python version: **3.12** (tested on 3.12–3
 1. **Before editing** — run `pdm test` and `pdm lint` to see the baseline state.
 2. **After editing** — run `pdm run fix`, `pdm format`, `pdm typecheck`, `pdm coverage`.
 3. **For API changes** — update or add docstrings; update the relevant narrative
-   docs under `docs/` (e.g. `docs/collection.rst`, `docs/entities.rst`); rebuild
+   docs under `docs/` (e.g. `docs/relations.rst`, `docs/entities.rst`); rebuild
    docs with `pdm docs-html`.
 4. **For any feature/API change** — add an entry to `CHANGELOG.rst` under the
    current unreleased version heading.
-5. **Quality gate** — all tests must pass with **100% branch coverage** before work
+5. **Quality gate** — all tests must pass with **100% branch coverage** (Python 3.13+, with the database servers running; see Quality Gates) before work
    is considered complete.
 
 ---
@@ -27,7 +28,8 @@ PonyORM-inspired query DSL. Minimum Python version: **3.12** (tested on 3.12–3
 | Script | Command | Purpose |
 |---|---|---|
 | `pdm test` | `pytest` | Run the full test suite |
-| `pdm coverage` | `pytest --cov=nextorm --cov-report=term-missing` | Tests + branch coverage report |
+| `pdm coverage` | `pytest --cov` | Tests + branch coverage report (see `[tool.coverage]` in `pyproject.toml`) |
+| `pdm coverage_html` | `pytest --cov --cov-report=html` | Coverage as an HTML report |
 | `pdm typecheck` | `pyright` then `mypy` | Run **both** type checkers |
 | `pdm pyright` | `pyright` | Pyright only |
 | `pdm mypy` | `mypy` | mypy only |
@@ -35,6 +37,7 @@ PonyORM-inspired query DSL. Minimum Python version: **3.12** (tested on 3.12–3
 | `pdm fix` | `ruff check --fix .` | Auto-fix linting issues |
 | `pdm format` | `ruff format .` | Format code |
 | `pdm docs-html` | `sphinx-build -b html docs/ docs/_build/html` | Build Sphinx docs |
+| `pdm docs-test` | `sphinx-build -b doctest docs/ docs/_build/doctest` | Run doctests in the docs |
 | `pdm docs-clean` | `rm -rf docs/_build` | Remove built docs |
 
 Always run `pdm run fix` and `pdm format` before `pdm typecheck` — the formatter may change lines
@@ -57,7 +60,7 @@ nextorm/              Source package
                       flush/commit/rollback
   collection.py       RelatedCollection (lazy + prefetch collections)
   generators.py       Generator-expression query front-end (select/avg/sum/…)
-                      Bytecode decompiler (Python 3.12–3.14 compatible)
+                      Bytecode decompiler (Python 3.12–3.15 compatible)
   expr.py             ColumnExpr descriptor for column-level query nodes
   sql/                SQL AST nodes + builder (SQLiteBuilder, PostgresBuilder, …)
   schema/             DDL renderer + schema introspection
@@ -132,6 +135,14 @@ All entry-point methods share the same calling convention:
 | `RelatedCollection.filter(*conditions, **kwargs)` | `QuerySet[T]` |
 | `QuerySet.where(predicate)` | `QuerySet[ET]` |
 | `QuerySet.filter(*conditions, **kwargs)` | `QuerySet[ET]` |
+| `AsyncQuerySet.where(predicate)` | `AsyncQuerySet[ET]` |
+| `AsyncQuerySet.filter(*conditions, **kwargs)` | `AsyncQuerySet[ET]` |
+
+A keyword naming a to-one relation (`Post.select(author=alice)`) compares its
+foreign key column with the entity or primary key value. All keyword handling —
+`Entity.select()`/`get()`/`exists()`, `QuerySet.filter()`,
+`AsyncQuerySet.filter()` and the `RelatedCollection` methods — goes through
+`_kwargs_to_filters()` in `entity.py`; keep sync and async in parity.
 
 ### Prefetch / N+1
 
@@ -146,13 +157,14 @@ the CLI entry points (also available as `MigrationRunner` in Python).
 Migration files live in a configurable directory; a `_migration_history` table
 tracks applied versions.
 
-### Field Markers (v0.2)
+### Field Markers
 
 **Scalar markers:**
-- `Req[T]` — required field; supports positional arg: `Req[str](max_len)`, `Req[int](size)`
+- `Req[T]` — required field; supports a positional arg: `name: Req[str] = Req(max_len)`, `Req(size)` for `int`
 - `Opt[T]` — optional field (nullable); same positional args as `Req[T]`
   - **Special behavior:** `Opt[str]` and `Opt[LongStr]` store as empty strings by default; only `nullable=True` allows NULL
   - **All other `Opt[T]`** are nullable (allow NULL) by default
+  - **Typing:** instance access is `T | None`, except `Opt[str]` and `Opt[LongStr]`, which stay `str` and `LongStr`. (`Req[T]` is always `T`.)
 - `Local[T]` — transient field (not persisted); supports `default` and `py_check` callable
 - `PK[T]` — primary key; if `T` is an `Entity`, creates a `Single` relation
 
@@ -172,13 +184,16 @@ tracks applied versions.
 **Example:**
 ```python
 class Order(Entity):
-    id = PK[int]
-    customer = Single[Customer](fk_name="fk_order__customer", cascade_delete=True)
-    items = Set[OrderItem](cascade_delete=True)
-    created = Req[datetime](precision=6)
-    notes = Opt[str](256)
-    is_draft = Local[bool](default=True)
+    id: PK[int]
+    customer: Single[Customer] = Single(fk_name="fk_order__customer", cascade_delete=True)
+    items: Set[OrderItem] = Set(cascade_delete=True)
+    created: Req[datetime] = Req(precision=6)
+    notes: Opt[str] = Opt(256)
+    is_draft: Local[bool] = Local(default=True)
 ```
+
+Fields **must be annotated**: a bare `notes = Opt[str](256)` assignment is not
+registered as a field.
 
 ### Debugging & SQL Capture
 
@@ -265,7 +280,8 @@ set_sql_debug(True)
 - For pyright only errors, prefer `# pyright: ignore[<code>]`.
 - 100% **branch** coverage is required — every `if`/`else` path must be exercised.
 - One test file per feature area (`test_entity.py`, `test_composite_pk.py`, …).
-- Async tests use `@pytest.mark.asyncio`; `asyncio_mode = "auto"` is set globally.
+- `asyncio_mode = "auto"` is set globally, so `async def test_…` functions need no
+  `@pytest.mark.asyncio` marker.
 
 ---
 
@@ -281,13 +297,19 @@ pdm docs-html    # sphinx-build — 0 warnings
 
 Any failure in any gate means the work is not complete.
 
+**Database servers:** the PostgreSQL and MariaDB integration tests (`tests/providers/`, parts of `tests/test_database.py` and `tests/test_async_database.py`) are skipped when no server is reachable, and `pdm coverage` then stays below 100% for the provider code. Point them at your servers with `NEXTORM_POSTGRES_DSN` and `NEXTORM_MARIADB_HOST`/`_USER`/`_PASSWORD`/`_DATABASE`; `docs/developing.rst` shows how to set the servers up.
+
+**CI** (`.github/workflows/ci.yml`): the `test` job runs lint, type checks and the SQLite tests on every Python version including PyPy. The `test-db` job starts PostgreSQL 16 and MariaDB 10.11 service containers (user, password and database `nextorm`/`nextorm`/`nextorm_test`, the defaults of the MariaDB tests), runs the whole suite on CPython 3.12–3.15 and enforces 100% branch coverage on Python 3.14 with `--cov-fail-under=100`. 100% is not reachable on Python 3.12, because the Python 3.13 bytecode handling in `generators.py` never runs there.
+
 ---
 
 ## Common Pitfalls
 
-- **Circular imports** — `entity.py`, `database.py`, and `async_database.py` all
-  import each other.  Always use deferred `from x import y` inside functions for
-  cross-module references; keep top-level imports inside `TYPE_CHECKING` blocks.
+- **Circular imports** — `entity.py` is at the bottom of the import graph:
+  `database.py`, `async_database.py`, `query.py` and `session.py` import it at module
+  level.  `entity.py` must therefore reach them only through deferred
+  `from x import y  # noqa: PLC0415` inside functions, or `TYPE_CHECKING` blocks
+  for annotations.
 - **Generic class syntax** — `class PK[T]:` (PEP 695 new-style generics) crashes
   Sphinx autodoc on Python 3.12+.  Document these markers manually in
   `docs/api/fields.rst` with `.. py:class::` directives.
@@ -296,16 +318,18 @@ Any failure in any gate means the work is not complete.
 - **`pdm coverage` vs `pdm test`** — always use `pdm coverage` to verify the
   100% requirement; `pdm test` does not report coverage.
 - **`db.close()` vs `await db.close()`** — `Database.close()` is sync;
-  `AsyncDatabase.close()` is also sync (it schedules teardown).  There is no
-  `await db.aclose()`.
+  `AsyncDatabase.close()` is a coroutine: `await db.close()`.  There is no
+  `db.aclose()`.
 - **Python 3.14 bytecode** — `generators.py` handles `LOAD_SMALL_INT` (optimized
   integer constants) and `POP_ITER` (loop cleanup).  On older Python versions,
   `LOAD_CONST` is used instead.  No action needed; bytecode decompiler is
-  version-agnostic.
-- **API v0.2 syntax** — Never use old `FieldSpec()`/`RelationSpec()` class-body
-  syntax in new code.  Use marker-call syntax: `Req(...)`, `Opt(...)`, `Single(...)`,
-  `Set(...)`, `Local(...)`.
-- **v0.2 `db_session` for both** — `db_session` works for sync and async;
+  version-agnostic.  Branches for opcodes that only newer versions emit (e.g.
+  `STORE_FAST_LOAD_FAST` since 3.13) are not covered on older Python versions, so
+  check coverage on 3.13+.
+- **Marker syntax** — Never use old `FieldSpec()`/`RelationSpec()` class-body
+  syntax in new code.  Declare fields with an annotation and a marker call:
+  `name: Req[str] = Req(...)`, `Opt(...)`, `Single(...)`, `Set(...)`, `Local(...)`.
+- **`db_session` for both** — `db_session` works for sync and async;
   there is no `async_db_session`.  Use the same context manager for both.
 - **Table management is destructive** — `drop_table`, `drop_all_tables`, and
   `Entity.drop_table()` are irreversible.  The default `with_all_data=False`
@@ -315,4 +339,5 @@ Any failure in any gate means the work is not complete.
 - **`disconnect()` vs `close()`** — `Database.disconnect()` drains the
   connection pool (useful before deleting a SQLite file); `Database.close()` is
   the full teardown (pool + metadata).  Call `disconnect()` when you only want
-  to release open handles and keep the `Database` object reusable.
+  to release open handles and keep the `Database` object reusable.  On
+  `AsyncDatabase` both are coroutines.

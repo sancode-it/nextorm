@@ -123,9 +123,9 @@ Collections have full query-builder support:
    * - ``col.select()``
      - Unfiltered :class:`~nextorm.query.QuerySet` — use when you need the whole collection as a QuerySet
    * - ``col.select(predicate, *conditions, **kwargs)``
-     - Unified entry point: predicate, SqlNode conditions, and/or equality kwargs — all combined with AND
+     - Unified entry point: predicate, SqlNode conditions, and/or equality kwargs — all combined with AND. A kwarg naming a to-one relation compares its foreign key
    * - ``col.filter(*conditions, **kwargs)``
-     - Filter by ``SqlNode`` conditions and/or keyword equality shortcuts
+     - Filter by ``SqlNode`` conditions and/or keyword equality shortcuts (a kwarg naming a to-one relation compares its foreign key)
    * - ``col.where(lambda c: ...)``
      - Filter with a lambda predicate (bytecode decompilation)
    * - ``col.order_by(...)``

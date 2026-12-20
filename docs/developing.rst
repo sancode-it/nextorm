@@ -41,7 +41,7 @@ Make sure you have PDM installed::
 Code quality checks
 -------------------
 
-Morepath uses Ruff_ for linting, import sorting, and code formatting.
+NextORM uses Ruff_ for linting, import sorting, and code formatting.
 
 Run the linting checks from the project directory with::
 
@@ -92,13 +92,46 @@ You can then point your web browser to the ``htmlcov/index.html`` file
 in the project directory and click on modules to see detailed coverage
 information.
 
+Testing with PostgreSQL and MariaDB
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The tests of the PostgreSQL and MariaDB providers need running servers. They are
+skipped when a server can't be reached, and the coverage then stays below 100%.
+The CI runs them against both servers and requires 100% branch coverage.
+
+Create a user and a database on each server, for example:
+
+.. code-block:: sql
+
+   -- PostgreSQL
+   CREATE ROLE nextorm LOGIN PASSWORD 'nextorm';
+   CREATE DATABASE nextorm_test OWNER nextorm;
+
+   -- MariaDB
+   CREATE DATABASE nextorm_test;
+   CREATE USER 'nextorm'@'%' IDENTIFIED BY 'nextorm';
+   GRANT ALL ON nextorm_test.* TO 'nextorm'@'%';
+
+The MariaDB tests connect to ``127.0.0.1`` as user ``nextorm`` with password
+``nextorm`` to the database ``nextorm_test``. Change this with the environment
+variables ``NEXTORM_MARIADB_HOST``, ``NEXTORM_MARIADB_USER``,
+``NEXTORM_MARIADB_PASSWORD`` and ``NEXTORM_MARIADB_DATABASE``. Tell the
+PostgreSQL tests how to connect with ``NEXTORM_POSTGRES_DSN``::
+
+  $ export NEXTORM_POSTGRES_DSN=postgresql://nextorm:nextorm@localhost/nextorm_test
+  $ pdm coverage
+
+Some code only runs on newer Python versions (for example the Python 3.13
+bytecode handled in ``nextorm/generators.py``), so 100% coverage is only
+reachable on Python 3.13 and newer.
+
 .. _`pytest`: https://pytest.org
 
 
 Type checking
 -------------
 
-Morepath uses mypy_ and pyright_ for type checking. Run either checker
+NextORM uses mypy_ and pyright_ for type checking. Run either checker
 from the project directory::
 
   $ pdm mypy

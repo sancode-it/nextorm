@@ -40,6 +40,21 @@ query:
    if User.exists(email="alice@example.com"):
        ...
 
+.. note::
+
+   mypy reads a plain assignment like ``user = User[1]`` as the definition of a
+   *type alias* and reports errors such as ``"User" expects no type arguments,
+   but 1 given``, often followed by confusing errors further down.  Annotate
+   the variable so that mypy treats it as a normal variable:
+
+   .. code-block:: python
+
+      user: User = User[1]
+
+   Only a bare ``name = Entity[pk]`` assignment is affected.  ``User[1].name``,
+   ``self.user = User[1]`` and ``user = User.get(...)`` work without an
+   annotation, and pyright is not affected.
+
 Filtering
 ---------
 
@@ -71,6 +86,19 @@ Keyword equality shortcuts
    db.select(User).filter(User.age >= 18, active=True).fetch_all()
 
 Keyword arguments are ``AND``-ed with any positional conditions.
+
+A keyword that names a to-one relation compares its foreign key with an entity
+or a primary key value:
+
+.. code-block:: python
+
+   db.select(Post).filter(author=alice).fetch_all()
+   db.select(Post).filter(author=alice.id).fetch_all()
+
+This works the same way for :meth:`Entity.select() <nextorm.entity.Entity.select>`,
+:meth:`QuerySet.filter() <nextorm.query.QuerySet.filter>`,
+:meth:`AsyncQuerySet.filter() <nextorm.async_database.AsyncQuerySet.filter>` and
+the ``select()``/``filter()`` methods of related collections.
 
 Lambda predicates
 ~~~~~~~~~~~~~~~~~

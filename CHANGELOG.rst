@@ -4,6 +4,21 @@ Changelog
 0.5.3 — Unreleased
 ------------------
 
+**Docs:**
+
+- Add a note to *Fetch one by primary key or field values* in
+  ``docs/queries.rst`` about annotating ``user: User = User[1]`` to avoid a
+  false type alias error in mypy.
+- Document relation keywords (``Post.select(author=alice)``) for
+  ``QuerySet``, ``AsyncQuerySet`` and related collections in
+  ``docs/queries.rst`` and ``docs/relations.rst``.
+- Document the ``T | None`` typing of ``Opt[T]`` instance access in
+  ``AGENTS.md``.
+- Document how to run the tests against PostgreSQL and MariaDB in
+  ``docs/developing.rst``.
+- Fix inconsistencies in ``AGENTS.md`` and the ``fix-type-leak`` skill.
+- Fix the "Morepath" mentions in ``docs/developing.rst``.
+
 **Tools:**
 
 - CI: the new ``test-db`` job runs the whole test suite on Python 3.12–3.15

@@ -17,7 +17,7 @@ in the consumer.
 - A consumer reports they had to add `# type: ignore` to work around NextORM.
 - A public method, property, or generic class has a return type of `Any` or
   is missing type annotations entirely.
-- A public method, property, or class is missing `py.typed` marker visibility.
+- A public symbol is not exported from `nextorm/__init__.py`.
 
 ## Procedure
 
@@ -37,24 +37,26 @@ pdm typecheck
 NextORM source may suppress errors internally with `# type: ignore` or
 `# pyright: ignore` comments that hide the root cause.
 
-**Surface suppressed errors with mypy:**
+**Find suppression comments:**
 
 ```bash
-# To see ALL errors even where ignore comments exist, strip them temporarily:
+# List every suppression comment in the NextORM source:
 grep -rn 'type: ignore\|pyright: ignore' nextorm/
 ```
 
-**Surface suppressed errors with pyright:**
+**Check the completeness of the public API with pyright:**
 
 ```bash
 # verifytypes checks public API type completeness (missing annotations, Any leaks)
 pdm pyright --verifytypes nextorm --ignoreexternal
-
-# To bypass specific pyright: ignore comments, temporarily remove them:
-# (pyright has no flag to override suppression comments globally)
 ```
 
-**Temporarily strip all suppression comments for diagnosis** (restore afterwards):
+It does not report zero today (it lists "partially unknown" types, e.g. an
+unparameterized `ColumnExpr` or the `Entity` metaclass), so compare its output
+before and after your change instead of expecting a clean run.
+
+**Temporarily strip all suppression comments for diagnosis** (restore afterwards;
+pyright has no flag to ignore suppression comments globally):
 
 ```bash
 # Strip type: ignore comments from a specific file, run pyright, then restore:
@@ -116,28 +118,51 @@ class QuerySet[ET: Entity]:
 
 #### Missing overload for multi-signature methods
 
-When a method can return different types based on arguments, use `@overload`:
+When a method can return different types based on arguments, use `@overload`.
+`Opt.__get__` in `nextorm/fields.py` is a complete example. Its return type
+depends on the class-level and on the field's type argument (`self: Opt[str]`):
 
 ```python
-from typing import overload
-
-
-@overload
-def select(self, entity: type[T]) -> QuerySet[T]: ...
-@overload
-def select(self, *columns: ColumnExpr) -> QuerySet[tuple[Any, ...]]: ...
-def select(self, *args):  # actual implementation
-    ...
+class Opt[T: OptAttrValue](Field[T]):
+    @overload
+    def __get__(self, obj: None, owner: type) -> ColumnExpr: ...
+    @overload
+    def __get__(self: Opt[LongStr], obj: Any, owner: type | None) -> LongStr: ...
+    @overload
+    def __get__(self: Opt[str], obj: Any, owner: type | None) -> str: ...
+    @overload
+    def __get__(self, obj: Any, owner: type | None) -> T | None: ...
+    def __get__(self: Opt[Any], obj: Any, owner: type | None = None) -> object:
+        raise NotImplementedError
 ```
+
+- Put the most specific overload first.
+- A subclass cannot widen the return type of an inherited method. `Req` and `Opt`
+  each define `__get__` instead of inheriting it from `Field`.
+- Keep the implementation signature loose (`self: Opt[Any]`, `-> object`), or
+  pyright reports it as inconsistent with the self-typed overloads.
 
 #### Symbol not exported from `__init__.py`
 
-Consumer gets `Module has no attribute "X"`. Add it to `nextorm/__init__.py`
-and to `__all__` if defined:
+Consumer gets `Module has no attribute "X"`. Import it in `nextorm/__init__.py`
+(absolute imports) and add it to `__all__`:
 
 ```python
-from .query import QuerySet as QuerySet
+from nextorm.query import QuerySet
+
+__all__ = [
+    ...,
+    "QuerySet",
+]
 ```
+
+#### Not fixable in NextORM: `x = Entity[pk]` under mypy
+
+mypy treats a bare `name = Cls[...]` assignment as a type alias for every class
+except enums (`TypeInfo.is_enum`), whatever the metaclass or `__class_getitem__`
+does, and reports `"Cls" expects no type arguments`. Pyright is not affected.
+Do not try to fix this in NextORM; consumers annotate the variable
+(`user: User = User[1]`). It is documented in `docs/queries.rst`.
 
 ### 4. Verify Fix
 
@@ -148,7 +173,7 @@ cd /path/to/nextorm
 pdm run fix        # auto-fix ruff issues
 pdm format         # format
 pdm typecheck      # pyright + mypy — MUST report 0 errors
-pdm coverage       # all tests pass, 100% branch coverage
+pdm coverage       # all tests pass, 100% branch coverage (needs the database servers, see AGENTS.md)
 ```
 
 Then verify in the consumer app:
@@ -161,27 +186,34 @@ mypy .             # no errors on the previously-failing line
 
 ### 5. Add a Regression Test
 
-Type correctness is not covered by pytest alone. Add a type-checking test
-using `assert_type` (stdlib) or a comment-based approach so future changes
-can't re-introduce the regression:
+Type correctness is not covered by pytest alone. Add `assert_type` checks to
+`tests/test_type_checking.py` so future changes can't re-introduce the
+regression. They live in an `if TYPE_CHECKING:` block: only the type checkers
+evaluate them, so they don't affect coverage.
 
 ```python
-# tests/test_types.py
-from typing import assert_type
-from nextorm import QuerySet, Entity
+# tests/test_type_checking.py
+from __future__ import annotations
 
+from typing import TYPE_CHECKING
 
-class MyEntity(Entity):
-    id = PK[int]
+from nextorm import PK, Entity, Opt
 
+if TYPE_CHECKING:
+    from datetime import datetime
+    from typing import assert_type
 
-db = Database(...)
-qs = db.select(MyEntity)
-assert_type(qs, QuerySet[MyEntity])  # must not be QuerySet[Any]
+    class MyEntity(Entity):
+        id: PK[int]
+        cancelled_at: Opt[datetime]
+
+    assert_type(MyEntity[1], MyEntity)  # must not be Any
+    assert_type(MyEntity[1].cancelled_at, datetime | None)
 ```
 
 Pyright and mypy both honour `assert_type` and will fail if the inferred type
-doesn't match.
+doesn't match. Use the expression directly: under mypy a bare
+`entity = MyEntity[1]` would be taken for a type alias (see above).
 
 ## Quick Checklist
 
