@@ -49,8 +49,74 @@ jobs:
         if: matrix.python-version == 'pypy-3.12'
         run: pdm pyright
 
-      - name: Test (SQLite only — no DB server in CI)
+      - name: Test (SQLite only, see the test-db job for PostgreSQL and MariaDB)
         run: pdm run pytest tests/ --ignore=tests/providers -q
+
+  test-db:
+    name: PostgreSQL and MariaDB, Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14", "3.15"]
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: nextorm
+          POSTGRES_PASSWORD: nextorm
+          POSTGRES_DB: nextorm_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nextorm -d nextorm_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+          MARIADB_USER: nextorm
+          MARIADB_PASSWORD: nextorm
+          MARIADB_DATABASE: nextorm_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      NEXTORM_POSTGRES_DSN: postgresql://nextorm:nextorm@localhost:5432/nextorm_test
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install PDM
+        run: pip install pdm
+
+      - name: Install dependencies
+        run: pdm install
+
+      - name: Test with coverage (100% branch coverage required)
+        if: matrix.python-version == '3.14'
+        run: pdm run pytest tests/ -q --cov --cov-report=term-missing:skip-covered --cov-fail-under=100
+
+      - name: Test
+        if: matrix.python-version != '3.14'
+        run: pdm run pytest tests/ -q
 
   docs:
     name: Docs
