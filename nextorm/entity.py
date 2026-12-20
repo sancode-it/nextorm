@@ -754,6 +754,10 @@ class FieldInfo:
 
     __slots__ = ("name", "py_type", "spec")
 
+    name: str
+    py_type: type
+    spec: FieldSpec
+
     def __init__(self, name: str, py_type: type, spec: FieldSpec) -> None:
         self.name = name
         self.py_type = py_type
@@ -785,6 +789,9 @@ class RelationInfo:
     """
 
     __slots__ = ("name", "spec")
+
+    name: str
+    spec: RelationSpec
 
     def __init__(self, name: str, spec: RelationSpec) -> None:
         self.name = name
@@ -819,6 +826,10 @@ class LocalInfo:
     """
 
     __slots__ = ("name", "py_type", "spec")
+
+    name: str
+    py_type: type
+    spec: LocalSpec
 
     def __init__(self, name: str, py_type: type, spec: LocalSpec) -> None:
         self.name = name
@@ -900,6 +911,8 @@ class _LazyType:
     """
 
     __slots__ = ("__forward_arg__",)
+
+    __forward_arg__: str
 
     def __init__(self, name: str) -> None:
         self.__forward_arg__ = name

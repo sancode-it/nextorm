@@ -68,6 +68,11 @@ class MigrationStatus:
 
     __slots__ = ("name", "version", "applied", "applied_at")
 
+    name: str
+    version: str
+    applied: bool
+    applied_at: str
+
     def __init__(self, name: str, version: str, applied: bool, applied_at: str) -> None:
         self.name = name
         self.version = version
@@ -413,6 +418,8 @@ class MigrationRunner:
         runner.makemigrations(name="add_tags")
         runner.migrate()
     """
+
+    directory: Path
 
     def __init__(
         self,

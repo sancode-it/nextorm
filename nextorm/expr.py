@@ -35,6 +35,9 @@ class ColumnExpr:
 
     __slots__ = ("field_name", "table_name")
 
+    field_name: str
+    table_name: str | None
+
     def __init__(self, field_name: str, table_name: str | None = None) -> None:
         self.field_name = field_name
         self.table_name = table_name

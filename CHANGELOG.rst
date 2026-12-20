@@ -4,6 +4,16 @@ Changelog
 0.5.3 — Unreleased
 ------------------
 
+**Type fixes:**
+
+- ``pyright --verifytypes nextorm`` now reports no errors (type completeness
+  100%, before 92.7%). Attributes that were only assigned in ``__init__`` are
+  declared at class level (``ColumnExpr``, ``FieldInfo``, ``LocalInfo``,
+  ``RelationInfo``, ``MigrationStatus``, ``MigrationRunner``). Without it
+  pyright treated those classes as partially unknown, and so ``Entity``,
+  ``QuerySet``, field access like ``User.name`` and many method signatures
+  too. With ``pyright`` in strict mode consumers saw "partially unknown" types.
+
 **Docs:**
 
 - Add a note to *Fetch one by primary key or field values* in
