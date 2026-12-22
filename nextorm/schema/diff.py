@@ -27,6 +27,8 @@ class CreateTable:
 @dataclasses.dataclass
 class DropTable:
     table_name: str
+    # The dropped table, if known; its foreign keys determine the drop order.
+    table: Table | None = dataclasses.field(default=None, compare=False)
 
 
 @dataclasses.dataclass
@@ -138,7 +140,7 @@ def diff_schemas(
     # Tables present in current but absent from target → DROP
     for name in current:
         if name not in target:
-            ops.append(DropTable(name))
+            ops.append(DropTable(name, current[name]))
 
     # Tables present in both → diff columns and indexes
     for name in target:

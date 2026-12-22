@@ -486,9 +486,7 @@ class Database:
 
         if create_tables:
             assert self._renderer is not None
-            self._ddl_statements = [
-                self._renderer.create_table(table) for table in self._schema.values()
-            ]
+            self._ddl_statements = self._renderer.create_tables(list(self._schema.values()))
             assert self._sync_provider_instance is not None
             conn = self._ensure_connection()
             try:
@@ -519,7 +517,7 @@ class Database:
         conn = self._ensure_connection()
         try:
             # Build CREATE TABLE statements for all tables
-            statements = [self._renderer.create_table(table) for table in self._schema.values()]
+            statements = self._renderer.create_tables(list(self._schema.values()))
             self._sync_provider_instance.execute_ddl(conn, statements)
         finally:
             self._release_connection(conn)
@@ -622,11 +620,8 @@ class Database:
                 finally:
                     cursor.close()
 
-            # Drop all tables (in reverse order to handle FK constraints)
-            statements = [
-                self._renderer.drop_table(table_name)
-                for table_name in reversed(list(self._schema.keys()))
-            ]
+            # Drop all tables, referencing tables first
+            statements = self._renderer.drop_tables(list(self._schema.values()))
             self._sync_provider_instance.execute_ddl(conn, statements)
         finally:
             self._release_connection(conn)
@@ -676,7 +671,7 @@ class Database:
         try:
             current = self._sync_provider_instance.introspect(conn)
             ops = diff_schemas(current, self._schema)
-            stmts = [self._renderer.render(op) for op in ops]
+            stmts = self._renderer.render_all(ops)
             if stmts:
                 self._sync_provider_instance.execute_ddl(conn, stmts)
         finally:

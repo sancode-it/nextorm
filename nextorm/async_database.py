@@ -341,7 +341,7 @@ class AsyncDatabase:
             )
 
         ops = diff_schemas(current, self._schema)
-        stmts = [self._renderer.render(op) for op in ops]
+        stmts = self._renderer.render_all(ops)
         if stmts:
             await self._async_provider_instance.execute_ddl(conn, stmts)
         return stmts
@@ -389,7 +389,7 @@ class AsyncDatabase:
 
         if create_tables:
             assert self._renderer is not None
-            ddl_stmts = [self._renderer.create_table(t) for t in self._schema.values()]
+            ddl_stmts = self._renderer.create_tables(list(self._schema.values()))
             assert self._async_provider_instance is not None
             conn = self._ensure_connection()
             await self._async_provider_instance.execute_ddl(conn, ddl_stmts)
@@ -416,7 +416,7 @@ class AsyncDatabase:
         assert self._async_provider_instance is not None
 
         conn = self._ensure_connection()
-        statements = [self._renderer.create_table(table) for table in self._schema.values()]
+        statements = self._renderer.create_tables(list(self._schema.values()))
         await self._async_provider_instance.execute_ddl(conn, statements)
 
     async def drop_table(
@@ -495,10 +495,7 @@ class AsyncDatabase:
                 except Exception:
                     pass
 
-        statements = [
-            self._renderer.drop_table(table_name)
-            for table_name in reversed(list(self._schema.keys()))
-        ]
+        statements = self._renderer.drop_tables(list(self._schema.values()))
         await self._async_provider_instance.execute_ddl(conn, statements)
 
     # ------------------------------------------------------------------

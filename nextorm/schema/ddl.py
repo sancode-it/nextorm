@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import decimal
 import enum
@@ -10,7 +11,7 @@ from abc import ABC, abstractmethod
 from typing import Any, assert_never
 
 from nextorm.fields import ULID, DateTimeTz, Json, LongStr, Vec
-from nextorm.schema.core import Column, Index, Table
+from nextorm.schema.core import Column, ForeignKey, Index, Table
 from nextorm.schema.diff import (
     AddColumn,
     AddIndex,
@@ -21,6 +22,7 @@ from nextorm.schema.diff import (
     DropTable,
     SchemaOp,
 )
+from nextorm.schema.order import sort_tables
 
 __all__ = ["DDLRenderer", "SQLiteRenderer", "PostgresRenderer", "MariaDBRenderer"]
 
@@ -55,6 +57,10 @@ class DDLRenderer(ABC):
     # Subclasses override to set the correct quote character for identifiers
     _identifier_quote = '"'  # Default: SQL standard double-quote
 
+    # Whether CREATE TABLE may reference a table that does not exist yet.  When
+    # False, subclasses must implement add_foreign_key() and drop_foreign_key().
+    _allows_forward_references = True
+
     def _quote_identifier(self, name: str) -> str:
         """Quote an identifier (table or column name) for safe SQL use.
 
@@ -62,6 +68,65 @@ class DDLRenderer(ABC):
         Subclasses can override _identifier_quote to use database-specific quoting.
         """
         return f"{self._identifier_quote}{name}{self._identifier_quote}"
+
+    def _foreign_key_clause(self, fk: ForeignKey, *, if_not_exists: str = "") -> str:
+        """Render the ``CONSTRAINT … FOREIGN KEY …`` clause for *fk*."""
+        columns = ", ".join(self._quote_identifier(c) for c in fk.columns)
+        ref_columns = ", ".join(self._quote_identifier(c) for c in fk.ref_columns)
+        ref_table = self._quote_identifier(fk.ref_table)
+        return (
+            f"CONSTRAINT {fk.name} FOREIGN KEY {if_not_exists}({columns})"
+            f" REFERENCES {ref_table} ({ref_columns})"
+            f" ON DELETE {fk.on_delete}"
+        )
+
+    def add_foreign_key(self, table_name: str, fk: ForeignKey) -> str:
+        """Render a statement adding *fk* to an existing table, if it is missing."""
+        raise NotImplementedError
+
+    def drop_foreign_key(self, table_name: str, fk_name: str) -> str:
+        """Render a statement dropping a foreign key, if table and key exist."""
+        raise NotImplementedError
+
+    def create_tables(self, tables: list[Table]) -> list[str]:
+        """Render the statements creating *tables*, referenced tables first.
+
+        Foreign keys that close a reference cycle are added after all tables
+        exist, unless the dialect accepts them inline.
+        """
+        ordered, cyclic = sort_tables(tables)
+        if self._allows_forward_references:
+            return [self.create_table(table) for table in ordered]
+        statements: list[str] = []
+        for table in ordered:
+            deferred = [fk for name, fk in cyclic if name == table.name]
+            inline = [fk for fk in table.foreign_keys if fk not in deferred]
+            statements.append(self.create_table(dataclasses.replace(table, foreign_keys=inline)))
+        statements.extend(self.add_foreign_key(name, fk) for name, fk in cyclic)
+        return statements
+
+    def drop_tables(self, tables: list[Table]) -> list[str]:
+        """Render the statements dropping *tables*, referencing tables first."""
+        ordered, cyclic = sort_tables(tables)
+        statements: list[str] = []
+        if not self._allows_forward_references:
+            statements = [self.drop_foreign_key(name, fk.name) for name, fk in cyclic]
+        statements.extend(self.drop_table(table.name) for table in reversed(ordered))
+        return statements
+
+    def render_all(self, ops: list[SchemaOp]) -> list[str]:
+        """Render *ops*, ordering table creation and removal by foreign keys.
+
+        Table creations come first, then table removals, then all other
+        operations in their given order.
+        """
+        created = [op.table for op in ops if isinstance(op, CreateTable)]
+        dropped = [op.table or Table(op.table_name) for op in ops if isinstance(op, DropTable)]
+        return [
+            *self.create_tables(created),
+            *self.drop_tables(dropped),
+            *(self.render(op) for op in ops if not isinstance(op, CreateTable | DropTable)),
+        ]
 
     @abstractmethod
     def sql_type(self, column: Column) -> str:
@@ -169,15 +234,7 @@ class SQLiteRenderer(DDLRenderer):
         pk_cols = [c for c in table.columns if c.primary_key]
         use_table_pk = len(pk_cols) >= 2
         defs: list[str] = [self._column_def(c, table_pk=use_table_pk) for c in table.columns]
-        for fk in table.foreign_keys:
-            fk_col = self._quote_identifier(fk.column)
-            ref_col = self._quote_identifier(fk.ref_column)
-            ref_table = self._quote_identifier(fk.ref_table)
-            defs.append(
-                f"CONSTRAINT {fk.name} FOREIGN KEY ({fk_col})"
-                f" REFERENCES {ref_table} ({ref_col})"
-                f" ON DELETE {fk.on_delete}"
-            )
+        defs.extend(self._foreign_key_clause(fk) for fk in table.foreign_keys)
         if use_table_pk:
             pk_col_names = ", ".join(self._quote_identifier(c.name) for c in pk_cols)
             defs.append(f"PRIMARY KEY ({pk_col_names})")
@@ -259,6 +316,22 @@ class PostgresRenderer(DDLRenderer):
     """DDL renderer for PostgreSQL (≥ 12)."""
 
     # PostgreSQL uses double-quote for identifiers (already set in base class)
+    _allows_forward_references = False
+
+    def add_foreign_key(self, table_name: str, fk: ForeignKey) -> str:
+        # PostgreSQL has no ADD CONSTRAINT IF NOT EXISTS, so check the catalog.
+        tbl_name = self._quote_identifier(table_name)
+        return (
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint"
+            f" WHERE conname = '{fk.name.lower()}'::name"
+            f" AND conrelid = '{tbl_name}'::regclass)"
+            f" THEN ALTER TABLE {tbl_name} ADD {self._foreign_key_clause(fk)};"
+            " END IF; END $$"
+        )
+
+    def drop_foreign_key(self, table_name: str, fk_name: str) -> str:
+        tbl_name = self._quote_identifier(table_name)
+        return f"ALTER TABLE IF EXISTS {tbl_name} DROP CONSTRAINT IF EXISTS {fk_name}"
 
     def sql_type(self, column: Column) -> str:
         py_type = column.py_type
@@ -307,15 +380,7 @@ class PostgresRenderer(DDLRenderer):
         pk_cols = [c for c in table.columns if c.primary_key]
         use_table_pk = len(pk_cols) >= 2
         defs: list[str] = [self._column_def(c, table_pk=use_table_pk) for c in table.columns]
-        for fk in table.foreign_keys:
-            fk_col = self._quote_identifier(fk.column)
-            ref_col = self._quote_identifier(fk.ref_column)
-            ref_table = self._quote_identifier(fk.ref_table)
-            defs.append(
-                f"CONSTRAINT {fk.name} FOREIGN KEY ({fk_col})"
-                f" REFERENCES {ref_table} ({ref_col})"
-                f" ON DELETE {fk.on_delete}"
-            )
+        defs.extend(self._foreign_key_clause(fk) for fk in table.foreign_keys)
         if use_table_pk:
             pk_col_names = ", ".join(self._quote_identifier(c.name) for c in pk_cols)
             defs.append(f"PRIMARY KEY ({pk_col_names})")
@@ -391,6 +456,16 @@ class MariaDBRenderer(DDLRenderer):
 
     # MariaDB/MySQL uses backticks for identifiers
     _identifier_quote = "`"
+    _allows_forward_references = False
+
+    def add_foreign_key(self, table_name: str, fk: ForeignKey) -> str:
+        tbl_name = self._quote_identifier(table_name)
+        clause = self._foreign_key_clause(fk, if_not_exists="IF NOT EXISTS ")
+        return f"ALTER TABLE {tbl_name} ADD {clause}"
+
+    def drop_foreign_key(self, table_name: str, fk_name: str) -> str:
+        tbl_name = self._quote_identifier(table_name)
+        return f"ALTER TABLE IF EXISTS {tbl_name} DROP FOREIGN KEY IF EXISTS {fk_name}"
 
     def sql_type(self, column: Column) -> str:
         py_type = column.py_type
@@ -443,15 +518,7 @@ class MariaDBRenderer(DDLRenderer):
         pk_cols = [c for c in table.columns if c.primary_key]
         use_table_pk = len(pk_cols) >= 2
         defs: list[str] = [self._column_def(c, table_pk=use_table_pk) for c in table.columns]
-        for fk in table.foreign_keys:
-            fk_col = self._quote_identifier(fk.column)
-            ref_col = self._quote_identifier(fk.ref_column)
-            ref_table = self._quote_identifier(fk.ref_table)
-            defs.append(
-                f"CONSTRAINT {fk.name} FOREIGN KEY ({fk_col})"
-                f" REFERENCES {ref_table} ({ref_col})"
-                f" ON DELETE {fk.on_delete}"
-            )
+        defs.extend(self._foreign_key_clause(fk) for fk in table.foreign_keys)
         if use_table_pk:
             pk_col_names = ", ".join(self._quote_identifier(c.name) for c in pk_cols)
             defs.append(f"PRIMARY KEY ({pk_col_names})")

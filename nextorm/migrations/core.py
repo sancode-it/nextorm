@@ -200,7 +200,9 @@ def _ensure_tracking_table(db: Database) -> None:
     """Create the _nextorm_migrations tracking table if it doesn't exist."""
     db._execute_dml(
         f"CREATE TABLE IF NOT EXISTS {_TRACKING_TABLE} "
-        "(version TEXT NOT NULL PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT '')",
+        # VARCHAR, as MariaDB cannot use a TEXT column as primary key
+        "(version VARCHAR(255) NOT NULL PRIMARY KEY,"
+        " applied_at VARCHAR(64) NOT NULL DEFAULT '')",
         [],
     )
 
@@ -214,11 +216,19 @@ def _applied_versions(db: Database) -> dict[str, str]:
 def _record_version(db: Database, version: str) -> None:
     import datetime  # noqa: PLC0415
 
+    from nextorm.sql.nodes import Insert, Param  # noqa: PLC0415
+
     now = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
-    db._execute_dml(
-        f"INSERT INTO {_TRACKING_TABLE} (version, applied_at) VALUES (?, ?)",
-        [version, now],
+    # Rendered by the builder, which knows the provider's placeholder style
+    assert db._builder is not None
+    sql, params = db._builder.render(
+        Insert(
+            table=_TRACKING_TABLE,
+            columns=("version", "applied_at"),
+            values=(Param(value=version), Param(value=now)),
+        )
     )
+    db._execute_dml(sql, params)
 
 
 # ---------------------------------------------------------------------------
@@ -262,7 +272,7 @@ def makemigrations(
     snapshot = _load_snapshot(directory)
 
     # Reconstruct a minimal current-schema Table dict from the snapshot for diffing
-    from nextorm.schema.core import Column, Index, Table  # noqa: PLC0415
+    from nextorm.schema.core import Column, ForeignKey, Index, Table  # noqa: PLC0415
 
     snapshot_tables: dict[str, Table] = {}
     for tname, tdata in snapshot.items():
@@ -276,6 +286,22 @@ def makemigrations(
                     nullable=col_data.get("nullable", False),
                     primary_key=col_data.get("primary_key", False),
                     unique=col_data.get("unique", False),
+                )
+            )
+        # Needed to order the removal of dropped tables
+        for fk_data in tdata.get("foreign_keys", []):
+            # JSON stores the column tuples of a composite key as lists
+            column, ref_column = (
+                value if isinstance(value, str) else tuple(value)
+                for value in (fk_data["column"], fk_data["ref_column"])
+            )
+            t.foreign_keys.append(
+                ForeignKey(
+                    name=fk_data["name"],
+                    column=column,
+                    ref_table=fk_data["ref_table"],
+                    ref_column=ref_column,
+                    on_delete=fk_data["on_delete"],
                 )
             )
         for idx_data in tdata.get("indexes", []):
@@ -294,7 +320,7 @@ def makemigrations(
 
     # Render ops to SQL using the database's DDL renderer
     assert db._renderer is not None
-    sql_stmts = [db._renderer.render(op) for op in ops]
+    sql_stmts = db._renderer.render_all(ops)
 
     num = _next_migration_number(directory)
     slug = name.lower().replace(" ", "_")

@@ -209,6 +209,9 @@ Use the :func:`~nextorm.fields.PrimaryKey` helper as a class attribute:
 
        pk = PrimaryKey("order_id", "product_id")
 
+A ``Single`` relation to an entity with a composite primary key creates one
+column per key column and a single foreign key over all of them.
+
 Default values
 --------------
 
@@ -312,6 +315,7 @@ auto-generated from the table name and column names; they follow these patterns:
 .. code-block:: python
 
    fk_<table>__<column>          # Foreign key
+   fk_<table>__<relation>        # Foreign key to a composite primary key
    unq_<table>__<col1>__<col2>   # Unique constraint (multi-column)
    idx_<table>__<col1>__<col2>   # Non-unique index (multi-column)
    idx_<table>__<column>         # Single-column index

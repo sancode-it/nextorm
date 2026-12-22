@@ -157,11 +157,11 @@ class PostgresSyncProvider(SyncProvider):
         return PostgresSyncConnection(raw)
 
     def execute_ddl(self, connection: SyncConnection, statements: list[str]) -> None:
-        """Execute DDL *statements* on *connection*.
+        """Execute DDL *statements* on *connection* and commit them.
 
-        Each statement is executed individually inside the current transaction.
-        DDL in PostgreSQL is transactional, so all statements share the same
-        transaction context.
+        DDL in PostgreSQL is transactional: all statements share one
+        transaction, which would be rolled back with the connection unless
+        committed here.
         """
         if not statements:
             return
@@ -170,6 +170,7 @@ class PostgresSyncProvider(SyncProvider):
         for stmt in statements:
             cur.execute(stmt.rstrip(";"))  # pyright: ignore[reportCallIssue, reportArgumentType]
         cur.close()
+        connection.commit()
 
     def introspect(self, connection: SyncConnection) -> dict[str, Table]:
         """Return the current schema of a live PostgreSQL connection."""
@@ -330,12 +331,13 @@ class PostgresAsyncProvider(AsyncProvider):
         return PostgresAsyncConnection(raw)
 
     async def execute_ddl(self, connection: AsyncConnection, statements: list[str]) -> None:
-        """Execute DDL *statements* on *connection*."""
+        """Execute DDL *statements* on *connection* and commit them."""
         if not statements:
             return
         assert isinstance(connection, PostgresAsyncConnection)
         for stmt in statements:
             await connection._conn.execute(stmt.rstrip(";"))  # pyright: ignore[reportCallIssue, reportArgumentType]
+        await connection.commit()
 
 
 # ---------------------------------------------------------------------------

@@ -4,6 +4,34 @@ Changelog
 0.5.3 — Unreleased
 ------------------
 
+**Fixes:**
+
+- On PostgreSQL, ``generate_mapping(create_tables=True)``, ``create_tables()``,
+  ``drop_table()``, ``drop_all_tables()`` and ``migrate()`` now commit their
+  DDL. Before, the changes were rolled back when the connection closed.
+- A reference to a composite primary key is now created as one composite foreign
+  key instead of one key per column, which PostgreSQL and MariaDB rejected.
+  ``ForeignKey.column`` and ``ForeignKey.ref_column`` hold a tuple for such a
+  key; the new ``ForeignKey.columns`` and ``ForeignKey.ref_columns`` properties
+  always return a tuple. The default constraint name is now
+  ``fk_<table>__<relation>``.
+- Tables are now created after the tables they reference, and dropped before
+  them, by ``generate_mapping(create_tables=True)``, ``create_tables()``,
+  ``drop_all_tables()``, ``migrate()`` and migration files. PostgreSQL and
+  MariaDB add the foreign keys that close a reference cycle after all tables
+  exist. Custom renderers get this through ``DDLRenderer.create_tables()``,
+  ``drop_tables()`` and ``render_all()``.
+- A relation declared with a string target now references the target's
+  ``_table_`` name.
+- A foreign key to a primary key that is itself a relation now takes the type of
+  the key that relation references, instead of always being an integer.
+- ``nextorm migrate`` works with migration files on PostgreSQL (the history
+  insert used the wrong placeholder) and on MariaDB (the history table used a
+  ``TEXT`` primary key).
+
+Tables that already exist are not altered. This includes SQLite databases that
+were created with one foreign key per column of a composite primary key.
+
 **Type fixes:**
 
 - ``pyright --verifytypes nextorm`` now reports no errors (type completeness
@@ -37,6 +65,7 @@ Changelog
   with PostgreSQL and MariaDB service containers and requires 100% branch
   coverage on Python 3.14.
 
+
 0.5.2 — 2026-12-18
 ------------------
 
@@ -56,6 +85,7 @@ Changelog
   to its foreign key column, like ``Entity.select()`` already did. Before,
   they failed with ``no such column``.
 
+
 0.5.1 — 2026-10-17
 ------------------
 
@@ -66,6 +96,7 @@ Changelog
 **Tools:**
 
 - Update pytest configuration.
+
 
 0.5.0 — 2026-10-16
 ------------------
@@ -99,6 +130,7 @@ Changelog
 - Harden github actions.
 - Run doc tests on CI.
 
+
 0.4.3 — 2026-08-20
 ------------------
 
@@ -119,6 +151,7 @@ Changelog
   ``__getitem__(1)``, ... until ``IndexError``, and each call issued its
   own ``OFFSET ... LIMIT 1`` query — turning a single ``SELECT`` into
   O(N) round trips (11 queries for 5 rows in one reproduction).
+
 
 0.4.2 — 2026-08-20
 ------------------
@@ -148,12 +181,14 @@ Changelog
   ``EntityMeta`` resolves the shorthand the same way it does for other field
   markers.
 
+
 0.4.1 — 2026-08-03
 ------------------
 
 **Docs:**
 
 - Add NextORM Discord community integration.
+
 
 0.4.0 — 2026-08-01
 ------------------
@@ -199,6 +234,7 @@ Please report any issues on GitHub.
   unsaved owner entity (PK is ``None``) now return ``0`` / ``[]`` respectively,
   instead of raising ``AssertionError: Owner entity has no primary key``.  This
   matches the intuitive expectation that a brand-new entity has no related rows.
+
 
 0.3.0 — 2026-05-03
 ------------------
@@ -453,6 +489,7 @@ Please report any issues on GitHub.
 - Update ``AGENTS.md`` quick-start loop to explicitly require updating narrative
   docs under ``docs/`` for any API change.
 
+
 0.2.1 — 2026-05-03
 -------------------
 
@@ -483,6 +520,7 @@ Please report any issues on GitHub.
 - Document per-entity flush/commit usage in the entities guide.
 - Add developer tooling: `.github/skills/fix-type-leak` to help triage
   and fix type errors leaking into consumer projects
+
 
 0.2.0 — 2026-05-02
 -------------------
@@ -561,6 +599,7 @@ Please report any issues on GitHub.
 - **Comprehensive documentation** — added guides for Local fields, relation
   customization, and a complete option reference for all field markers.
 
+
 0.1.4 — 2026-04-16
 -------------------
 
@@ -569,12 +608,14 @@ Please report any issues on GitHub.
 - Use ``pdm`` for publishing in the CI workflow.
 - README adjustments.
 
+
 0.1.3 — 2026-04-15
 -------------------
 
 - Dynamic app version handling (no hardcoded version in ``pyproject.toml``
   and ``docs/conf.py``).
 - Added NextORM icon and logos in dark, light, and neutral variants.
+
 
 0.1.2 — 2026-04-13
 -------------------

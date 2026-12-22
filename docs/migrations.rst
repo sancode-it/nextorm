@@ -60,6 +60,13 @@ Example file:
 The ``db`` argument is the :class:`~nextorm.database.Database` instance passed
 by the runner.
 
+Table order
+-----------
+
+Generated migrations create a table after the tables it references and drop it
+before them.  On PostgreSQL and MariaDB, foreign keys that form a reference
+cycle are added by separate statements once all tables exist.
+
 CLI reference
 -------------
 

@@ -79,9 +79,16 @@ def _resolve_pk_ref(
             fi.spec.scale,
         )
     if fname in t_relations:
-        # PK is itself a relation (e.g. joined-table PK) — its column is an
-        # FK column, which is always an integer surrogate today.
-        return (t_relations[fname].spec.column or f"{fname}_id", int, None, None, None)
+        # PK is itself a relation (e.g. joined-table PK) — its FK column takes
+        # the type of the primary key it references in turn.
+        ri = t_relations[fname]
+        column = ri.spec.column or f"{fname}_id"
+        nested = _resolve_entity_target(ri.spec.target)
+        nested_pk: tuple[str, ...] = getattr(nested, "_pk_fields_", ())
+        if len(nested_pk) == 1:
+            _, py_type, max_len, precision, scale = _resolve_pk_ref(nested, nested_pk[0])
+            return (column, py_type, max_len, precision, scale)
+        return (column, int, None, None, None)
     return (fname, int, None, None, None)  # pragma: no cover — PK field must be a field or relation
 
 
@@ -90,6 +97,7 @@ def entity_to_table(
     *,
     non_owning_singles: set[tuple[str, str]] | None = None,
     is_one_to_one: set[tuple[str, str]] | None = None,
+    entities: list[type[Entity]] | None = None,
 ) -> Table:
     """Build a :class:`Table` from an entity class.
 
@@ -108,6 +116,9 @@ def entity_to_table(
     *is_one_to_one* context sets are computed automatically.  In standalone use
     (e.g. in tests) they default to ``None``, treating all ``Single`` relations
     as owning M2O FKs without UNIQUE.
+
+    *entities* are the entities of the database being mapped.  Relation targets
+    are looked up there first, before falling back to all known entities.
     """
     table_name = entity_cls._table_name_
     table = Table(name=table_name, entity_cls=entity_cls)
@@ -156,7 +167,9 @@ def entity_to_table(
         if non_owning_singles and (table_name, ri.name) in non_owning_singles:
             continue
         # Resolve target entity to check for composite PK
-        resolved_target = _resolve_entity_target(ri.spec.target)
+        resolved_target = _resolve_target_cls(
+            ri.spec.target, entities or []
+        ) or _resolve_entity_target(ri.spec.target)
         target_pk_fields: tuple[str, ...] = (
             getattr(resolved_target, "_pk_fields_", ()) if resolved_target is not None else ()
         )
@@ -188,7 +201,8 @@ def entity_to_table(
                 refs = [_resolve_pk_ref(resolved_target, target_pk_fields[0])]
             else:
                 refs = [("id", int, None, None, None)]
-        ref_table = _target_table_name(ri.spec.target)
+        # Prefer the resolved class, so that a string target honours _table_
+        ref_table = _target_table_name(resolved_target or ri.spec.target)
         nullable: bool = ri.spec.nullable
         # Derive ON DELETE action: explicit override > nullability default
         if ri.spec.cascade_delete is True:
@@ -201,7 +215,7 @@ def entity_to_table(
         unique = is_one_to_one is not None and (table_name, ri.name) in is_one_to_one
         # If this relation is part of the composite PK, mark the FK column as primary_key
         is_pk_part = ri.name in pk_rel_names
-        for col_name, (ref_col, ref_type, ref_max_len, ref_precision, ref_scale) in zip(
+        for col_name, (_, ref_type, ref_max_len, ref_precision, ref_scale) in zip(
             col_names, refs, strict=True
         ):
             fk_col = Column(
@@ -215,13 +229,22 @@ def entity_to_table(
                 scale=ref_scale,
             )
             table.columns.append(fk_col)
-            fk_name = ri.spec.fk_name or f"fk_{table_name}__{col_name}"
+
+        # A composite primary key can only be referenced as a whole: one
+        # constraint over all columns.  Otherwise, one constraint per column.
+        ref_names = [ref[0] for ref in refs]
+        fk_parts: list[tuple[str, str | tuple[str, ...], str | tuple[str, ...]]]
+        if is_composite_target and len(col_names) == len(target_pk_fields):
+            fk_parts = [(ri.name, tuple(col_names), tuple(ref_names))]
+        else:
+            fk_parts = [(col, col, ref) for col, ref in zip(col_names, ref_names, strict=True)]
+        for suffix, column, ref_column in fk_parts:
             table.foreign_keys.append(
                 ForeignKey(
-                    name=fk_name,
-                    column=col_name,
+                    name=ri.spec.fk_name or f"fk_{table_name}__{suffix}",
+                    column=column,
                     ref_table=ref_table,
-                    ref_column=ref_col,
+                    ref_column=ref_column,
                     on_delete=on_delete,
                 )
             )
@@ -427,6 +450,7 @@ def build_schema(entities: list[type[Entity]]) -> dict[str, Table]:
             entity_cls,
             non_owning_singles=non_owning_singles,
             is_one_to_one=is_one_to_one,
+            entities=entities,
         )
         # For STI parent entities, inject the discriminator column + child-only columns
         disc_col = getattr(entity_cls, "_discriminator_col_", None)

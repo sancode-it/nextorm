@@ -37,13 +37,27 @@ class Column:
 
 @dataclasses.dataclass
 class ForeignKey:
-    """A foreign-key constraint on a table."""
+    """A foreign-key constraint on a table.
+
+    A reference to a composite primary key is a *single* constraint, with
+    *column* and *ref_column* holding tuples of the same length.
+    """
 
     name: str  # constraint name, e.g. "fk_comment__post_id"
-    column: str  # local column
+    column: str | tuple[str, ...]  # local column(s)
     ref_table: str  # referenced table
-    ref_column: str = "id"
+    ref_column: str | tuple[str, ...] = "id"
     on_delete: str = "CASCADE"  # "CASCADE" | "SET NULL" | "RESTRICT" | "NO ACTION"
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        """The local columns as a tuple."""
+        return (self.column,) if isinstance(self.column, str) else self.column
+
+    @property
+    def ref_columns(self) -> tuple[str, ...]:
+        """The referenced columns as a tuple."""
+        return (self.ref_column,) if isinstance(self.ref_column, str) else self.ref_column
 
 
 @dataclasses.dataclass
