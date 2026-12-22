@@ -237,21 +237,21 @@ class PostgresAsyncCursor(AsyncCursor):
         self._rows = []
         self._rowcount = max(self._cursor.rowcount, 0)
 
-    def fetchone(self) -> DbRow | None:  # type: ignore[override]
+    async def fetchone(self) -> DbRow | None:
         if self._rows is None or self._pos >= len(self._rows):
             return None
         row = self._rows[self._pos]
         self._pos += 1
         return row
 
-    def fetchmany(self, size: int = 1) -> Sequence[DbRow]:  # type: ignore[override]
+    async def fetchmany(self, size: int = 1) -> Sequence[DbRow]:
         if not self._rows:
             return []
         chunk = self._rows[self._pos : self._pos + size]
         self._pos += len(chunk)
         return chunk
 
-    def fetchall(self) -> Sequence[DbRow]:  # type: ignore[override]
+    async def fetchall(self) -> Sequence[DbRow]:
         if not self._rows:
             return []
         remaining = self._rows[self._pos :]

@@ -395,7 +395,7 @@ class SQLBuilder(ABC):
     def _emit_returning(self, column: str, parts: list[str]) -> None:
         """Render a ``RETURNING`` clause.  Override to suppress for dialects
         that don't support it (e.g. older MySQL)."""
-        parts.append(f" RETURNING {column}")
+        parts.append(f" RETURNING {self._quote_identifier(column)}")
 
     def _emit_update(self, node: Update, parts: list[str], params: list[Any]) -> None:
         parts.append(f"UPDATE {self._quote_identifier(node.table)} SET ")

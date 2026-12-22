@@ -1153,8 +1153,12 @@ class Database:
         finally:
             self._release_connection(conn)
 
-    def _execute_insert(self, sql: str, params: list[Any]) -> int | None:
-        """Execute an INSERT and return the auto-generated row-id."""
+    def _execute_insert(self, sql: str, params: list[Any], *, returning: bool = False) -> int | None:
+        """Execute an INSERT and return the auto-generated row-id.
+
+        With *returning*, the id is read from the row that the statement's
+        ``RETURNING`` clause produces instead of from ``cursor.lastrowid``.
+        """
         self._last_sql = sql
         _print_sql(sql, params)
         conn = self._ensure_connection()
@@ -1162,7 +1166,11 @@ class Database:
             cur = conn.cursor()
             t0 = time.perf_counter()
             cur.execute(sql, params)
-            rowid = cur.lastrowid
+            if returning:
+                row = cur.fetchone()
+                rowid = None if row is None else row[0]
+            else:
+                rowid = cur.lastrowid
             # Auto-commit only outside a db_session.
             from nextorm.session import _get_session_stack  # noqa: PLC0415
 
@@ -1325,11 +1333,18 @@ class Database:
             if disc_col is not None:  # pragma: no branch
                 cols_and_vals.append((disc_col, disc_val))
         assert self._builder is not None
+        # psycopg has no cursor.lastrowid: PostgreSQL must RETURN a generated key
+        returning: str | None = None
+        if self._provider == "postgres" and single_pk_field is not None:
+            pk_info = entity_cls._fields_.get(single_pk_field)
+            if pk_info is not None and pk_info.spec.auto and getattr(entity, pk_info.name) is None:
+                returning = pk_info.spec.column or pk_info.name
         if cols_and_vals:
             stmt = Insert(
                 table=table.name,
                 columns=tuple(c for c, _ in cols_and_vals),
                 values=tuple(Param(value=v) for _, v in cols_and_vals),
+                returning=returning,
             )
             sql, params = self._builder.render(stmt)
         else:
@@ -1337,13 +1352,16 @@ class Database:
             #   sqlite:   INSERT INTO t VALUES (NULL)
             #   mariadb:  INSERT INTO t VALUES ()
             #   postgres: INSERT INTO t DEFAULT VALUES  (standard SQL)
+            table_name = self._builder._quote_identifier(table.name)
             if self._provider == "sqlite":
-                sql, params = f"INSERT INTO {table.name} VALUES (NULL)", []
+                sql, params = f"INSERT INTO {table_name} VALUES (NULL)", []
             elif self._provider == "mariadb":
-                sql, params = f"INSERT INTO {table.name} VALUES ()", []
-            else:  # pragma: no cover — PostgreSQL DEFAULT VALUES; no live PG in test suite
-                sql, params = f"INSERT INTO {table.name} DEFAULT VALUES", []
-        rowid = self._execute_insert(sql, params)
+                sql, params = f"INSERT INTO {table_name} VALUES ()", []
+            else:
+                sql, params = f"INSERT INTO {table_name} DEFAULT VALUES", []
+                if returning:  # pragma: no branch
+                    sql += f" RETURNING {self._builder._quote_identifier(returning)}"
+        rowid = self._execute_insert(sql, params, returning=returning is not None)
         # Write the auto-generated PK back only for DB-side auto-increment PKs.
         # UUID / ULID PKs (spec.uuid_auto set, spec.auto=False) are already written
         # above before the INSERT — do not overwrite them with lastrowid.

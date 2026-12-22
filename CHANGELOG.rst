@@ -6,6 +6,11 @@ Changelog
 
 **Fixes:**
 
+- On PostgreSQL, auto-generated primary keys are now read back after an insert
+  (with ``RETURNING``), by ``Database`` and ``AsyncDatabase``. Before, the id
+  stayed ``None``, so linking to the new object failed or inserted it again.
+- ``AsyncDatabase`` can read from PostgreSQL. The fetch methods of the async
+  PostgreSQL cursor were not coroutines, so every query raised ``TypeError``.
 - On PostgreSQL, ``generate_mapping(create_tables=True)``, ``create_tables()``,
   ``drop_table()``, ``drop_all_tables()`` and ``migrate()`` now commit their
   DDL. Before, the changes were rolled back when the connection closed.

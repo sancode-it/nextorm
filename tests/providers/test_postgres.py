@@ -510,7 +510,7 @@ def test_async_cursor_execute_select() -> None:
         conn = await p.connect(POSTGRES_DSN)
         cur = await conn.cursor()
         await cur.execute("SELECT 1 AS x")
-        row = cur.fetchone()
+        row = await cur.fetchone()
         assert row == (1,)
         await cur.close()
         await conn.close()
@@ -524,7 +524,7 @@ def test_async_cursor_fetchall() -> None:
         conn = await p.connect(POSTGRES_DSN)
         cur = await conn.cursor()
         await cur.execute("SELECT generate_series(1, 4)")
-        rows = cur.fetchall()
+        rows = await cur.fetchall()
         assert len(rows) == 4
         await cur.close()
         await conn.close()
@@ -538,7 +538,7 @@ def test_async_cursor_fetchmany() -> None:
         conn = await p.connect(POSTGRES_DSN)
         cur = await conn.cursor()
         await cur.execute("SELECT generate_series(1, 6)")
-        rows = cur.fetchmany(2)
+        rows = await cur.fetchmany(2)
         assert len(rows) == 2
         await cur.close()
         await conn.close()
@@ -682,7 +682,7 @@ def test_async_cursor_execute_ddl_path() -> None:
             await cur.execute(
                 "CREATE TABLE IF NOT EXISTS pg_async_cursor_ddl (id SERIAL PRIMARY KEY)"
             )
-            assert cur.fetchall() == []
+            assert await cur.fetchall() == []
             assert cur.rowcount == 0
             await cur.close()
         finally:
@@ -701,7 +701,7 @@ def test_async_cursor_execute_with_mapping_params() -> None:
         cur = await conn.cursor()
         # psycopg3 supports %(key)s named params with dict
         await cur.execute("SELECT %(x)s::integer AS v", {"x": 42})
-        row = cur.fetchone()
+        row = await cur.fetchone()
         assert row == (42,)
         await cur.close()
         await conn.close()
@@ -720,9 +720,9 @@ def test_async_cursor_execute_empty_select() -> None:
         try:
             cur = await conn.cursor()
             await cur.execute("SELECT v FROM pg_async_empty")
-            assert cur.fetchone() is None
-            assert cur.fetchall() == []
-            assert cur.fetchmany(5) == []
+            assert await cur.fetchone() is None
+            assert await cur.fetchall() == []
+            assert await cur.fetchmany(5) == []
             assert cur.description is not None  # SELECT always populates description
             await cur.close()
         finally:
@@ -758,9 +758,9 @@ def test_async_cursor_fetchone_after_pos_exhausted() -> None:
         conn = await p.connect(POSTGRES_DSN)
         cur = await conn.cursor()
         await cur.execute("SELECT generate_series(1, 2)")
-        cur.fetchone()
-        cur.fetchone()
-        assert cur.fetchone() is None  # pos >= len(rows)
+        await cur.fetchone()
+        await cur.fetchone()
+        assert await cur.fetchone() is None  # pos >= len(rows)
         await cur.close()
         await conn.close()
 
@@ -773,7 +773,7 @@ def test_async_cursor_fetchmany_empty_rows() -> None:
         conn = await p.connect(POSTGRES_DSN)
         cur = await conn.cursor()
         # Before any execute: _rows is None
-        assert cur.fetchmany(3) == []
+        assert await cur.fetchmany(3) == []
         await cur.close()
         await conn.close()
 
@@ -786,7 +786,7 @@ def test_async_cursor_fetchall_empty_rows() -> None:
         conn = await p.connect(POSTGRES_DSN)
         cur = await conn.cursor()
         # Before any execute: _rows is None
-        assert cur.fetchall() == []
+        assert await cur.fetchall() == []
         await cur.close()
         await conn.close()
 
