@@ -393,6 +393,12 @@ class SingleDescriptor:
             from nextorm.expr import ColumnExpr as _ColumnExpr
 
             table_name: str | None = getattr(objtype, "_table_name_", None)
+            target = _resolve_entity_target(self.ri.spec.target)
+            if target is not None and len(target._pk_fields_) > 1:
+                from nextorm._relations import fk_columns  # noqa: PLC0415
+                from nextorm.expr import RowExpr  # noqa: PLC0415
+
+                return RowExpr(fk_columns(self.ri, target), table_name)
             return _ColumnExpr(self._fk_col, table_name)
         # Track FK column read for per-field optimistic concurrency check.
         read_cols: set[str] | None = obj.__dict__.get("_read_cols_")
@@ -455,36 +461,19 @@ class SingleDescriptor:
         db = obj.__dict__.get("_db_")
         if db is None:
             return None
-        target_spec = self.ri.spec.target
-        target_cls = _resolve_entity_target(target_spec)
+        target_cls = _resolve_entity_target(self.ri.spec.target)
         if target_cls is None:
             return None
 
-        # Locate the reverse relation on the target entity
-        reverse_name = getattr(self.ri.spec, "reverse", None)
-        rev_ri: Any = None
-        rev_fk_col: str | None = None
-        if reverse_name is not None:
-            rev_ri = target_cls._relations_.get(reverse_name)
-            if rev_ri is not None and rev_ri.spec.kind == RelationKind.SINGLE:
-                rev_fk_col = rev_ri.spec.column or f"{reverse_name}_id"
-        if rev_ri is None:
-            # Search the target for a Single relation pointing back at this entity
-            entity_cls: type[Any] = type(obj)  # pyright: ignore[reportUnknownVariableType]
-            for r in target_cls._relations_.values():
-                if r.spec.kind == RelationKind.SINGLE and _matches_entity(r.spec.target, entity_cls):
-                    rev_ri = r
-                    rev_fk_col = r.spec.column or f"{r.name}_id"
-                    break
-        if rev_ri is None or rev_fk_col is None:
-            return None
-
+        from nextorm._relations import back_single, fk_columns, match  # noqa: PLC0415
         from nextorm.database import _get_pk_val  # noqa: PLC0415
 
+        owner_cls = cast("type[Entity]", type(obj))  # pyright: ignore[reportUnknownVariableType]
+        back = back_single(owner_cls, self.ri, target_cls)
         pk_val = _get_pk_val(obj)
-        if pk_val is None:
+        if back is None or pk_val is None:
             return None
-        cond = BinOp(ColumnRef(rev_fk_col), "=", Param(value=pk_val))
+        cond = match(fk_columns(back, owner_cls), pk_val)
         result = db.select(target_cls).filter(cond).fetch_one()
         obj.__dict__[self._obj_key] = result
         return result
@@ -659,19 +648,19 @@ def _target_name(target: Any) -> str | None:
     return None
 
 
-def _resolve_entity_target(target: Any) -> EntityMeta | None:
+def _resolve_entity_target(target: Any) -> type[Entity] | None:
     """Resolve *target* to the entity class or ``None`` if unresolvable.
 
     Accepts a concrete class, a plain string name, a :class:`typing.ForwardRef`,
     or a :class:`_LazyType`.
     """
     if isinstance(target, type) and isinstance(target, EntityMeta):
-        return target
+        return cast("type[Entity]", target)
     name = _target_name(target)
     if name is None:
         return None
     return next(
-        (cls for cls in _entity_registry if cls.__name__.lower() == name),
+        (cast("type[Entity]", cls) for cls in _entity_registry if cls.__name__.lower() == name),
         None,
     )
 
@@ -878,21 +867,22 @@ def _kwargs_to_filters(
     Returns a list of :class:`~nextorm.sql.nodes.BinOp` nodes suitable for
     chaining with :meth:`~nextorm.query.QuerySet.filter`.
     """
+    from nextorm._relations import fk_values, match  # noqa: PLC0415
     from nextorm.sql.nodes import BinOp, ColumnRef, Param  # noqa: PLC0415
 
     filters: list[Any] = []
     for field, value in kwargs.items():
         ri: Any = cls._relations_.get(field) if hasattr(cls, "_relations_") else None
         if ri is not None and ri.spec.kind == RelationKind.SINGLE:
-            # Translate relation attribute to its FK column and PK value
-            fk_col: str = ri.spec.column or f"{field}_id"
+            # Translate relation attribute to its FK column(s) and PK value
             if isinstance(value, Entity):
                 from nextorm.database import _get_pk_val  # noqa: PLC0415
 
                 pk_val = _get_pk_val(value)
             else:
                 pk_val = value
-            filters.append(BinOp(ColumnRef(fk_col), "=", Param(value=pk_val)))
+            columns = [column for column, _ in fk_values(ri, None)]
+            filters.append(match(columns, pk_val))
         else:
             filters.append(BinOp(ColumnRef(field), "=", Param(value=value)))
     return filters

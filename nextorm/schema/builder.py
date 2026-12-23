@@ -5,11 +5,11 @@ from __future__ import annotations
 import typing
 from typing import Any
 
+from nextorm._relations import back_set, join_table
 from nextorm.entity import (
     Entity,
     _derive_composite_fk_cols,
     _LazyType,
-    _pk_col_for_field,
     _resolve_entity_target,
 )
 from nextorm.fields import RelationKind
@@ -483,79 +483,50 @@ def build_schema(entities: list[type[Entity]]) -> dict[str, Table]:
         tables[table.name] = table
 
     # ------------------------------------------------------------------
-    # Generate M2M join tables (deduplicating bidirectional pairs).
+    # Generate M2M join tables.
     # M2M is detected when both entities declare Set pointing at each other.
     # ------------------------------------------------------------------
-    seen: set[frozenset[str]] = set()
+    join_names: set[str] = set()
     for entity_cls in entities:
         for ri in entity_cls._relations_.values():
             if ri.spec.kind != RelationKind.SET:
                 continue
-            table_a = entity_cls._table_name_
-            target = ri.spec.target
-            target_cls = _resolve_target_cls(target, entities)
-            if target_cls is None:
+            target_cls = _resolve_target_cls(ri.spec.target, entities)
+            if target_cls is None or back_set(entity_cls, ri, target_cls) is None:
                 continue
-            # Only generate a join table when the target also has Set pointing back
-            is_m2m = any(
-                r.spec.kind == RelationKind.SET and _target_matches(r.spec.target, entity_cls)
-                for r in target_cls._relations_.values()
-            )
-            if not is_m2m:
+            layout = join_table(entity_cls, ri, target_cls)
+            if layout.name in join_names:  # described from the other side already
                 continue
-            table_b = target_cls._table_name_
-            m2m_pair = frozenset({table_a, table_b})
-            if m2m_pair in seen:
-                continue
-            seen.add(m2m_pair)
-            # Allow explicit join table name via RelationSpec.table
-            join_name = ri.spec.table or "_".join(sorted(m2m_pair))
-            # Resolve actual PK column names for each side
-            pk_fields_a = entity_cls._pk_fields_
-            pk_fields_b = target_cls._pk_fields_
-            ref_col_a = _pk_col_for_field(entity_cls, pk_fields_a[0]) if pk_fields_a else "id"
-            ref_col_b = _pk_col_for_field(target_cls, pk_fields_b[0]) if pk_fields_b else "id"
-            # Use reverse/reverse_column/reverse_columns if present for join columns
-            # Prefer explicit columns, else default to <table>_id
-            col_a = None
-            col_b = None
-            # ri is the Set on entity_cls (table_a)
-            if getattr(ri.spec, "reverse_column", None):
-                col_b = ri.spec.reverse_column
-            elif getattr(ri.spec, "reverse_columns", None):
-                rcols = ri.spec.reverse_columns
-                col_b = rcols[0] if isinstance(rcols, (list, tuple)) and rcols else None
-            if getattr(ri.spec, "column", None):
-                col_a = ri.spec.column
-            elif getattr(ri.spec, "columns", None):
-                cols = ri.spec.columns
-                col_a = cols[0] if isinstance(cols, (list, tuple)) and cols else None
-            if not col_a:
-                col_a = f"{table_a}_id"
-            if not col_b:
-                col_b = f"{table_b}_id"
-            tables[join_name] = Table(
-                name=join_name,
-                columns=[
-                    Column(name=col_a, py_type=int, nullable=False),
-                    Column(name=col_b, py_type=int, nullable=False),
-                ],
-                foreign_keys=[
+            join_names.add(layout.name)
+            table = Table(name=layout.name)
+            for cls, columns in (
+                (entity_cls, layout.owner_columns),
+                (target_cls, layout.target_columns),
+            ):
+                refs = [_resolve_pk_ref(cls, pk) for pk in cls._pk_fields_]
+                for column, (_, py_type, max_len, precision, scale) in zip(
+                    columns, refs, strict=True
+                ):
+                    table.columns.append(
+                        Column(
+                            name=column,
+                            py_type=py_type,
+                            nullable=False,
+                            max_len=max_len,
+                            precision=precision,
+                            scale=scale,
+                        )
+                    )
+                ref_columns = tuple(ref[0] for ref in refs)
+                table.foreign_keys.append(
                     ForeignKey(
-                        name=f"fk_{join_name}__{col_a}",
-                        column=col_a,
-                        ref_table=table_a,
-                        ref_column=ref_col_a,
+                        name=f"fk_{layout.name}__{columns[0]}",
+                        column=columns[0] if len(columns) == 1 else columns,
+                        ref_table=cls._table_name_,
+                        ref_column=ref_columns[0] if len(columns) == 1 else ref_columns,
                         on_delete="CASCADE",
-                    ),
-                    ForeignKey(
-                        name=f"fk_{join_name}__{col_b}",
-                        column=col_b,
-                        ref_table=table_b,
-                        ref_column=ref_col_b,
-                        on_delete="CASCADE",
-                    ),
-                ],
-            )
+                    )
+                )
+            tables[layout.name] = table
 
     return tables

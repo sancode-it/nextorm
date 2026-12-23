@@ -43,6 +43,7 @@ from nextorm.sql.nodes import (
     OrderItem,
     Param,
     RawSql,
+    RowRef,
     Select,
     SqlNode,
     Star,
@@ -57,6 +58,40 @@ __all__ = [
     "SQLiteBuilder",
     "render",
 ]
+
+
+def _expand_row_comparison(node: BinOp) -> SqlNode:
+    """Rewrite a comparison of a composite key into single-column comparisons."""
+    row, other = (node.left, node.right) if isinstance(node.left, RowRef) else (node.right, node.left)
+    assert isinstance(row, RowRef)
+    op = node.op.upper()
+
+    def combine(joiner: str, terms: list[SqlNode]) -> SqlNode:
+        result = terms[0]
+        for term in terms[1:]:
+            result = BinOp(result, joiner, term)
+        return result
+
+    def compare(values: list[SqlNode], operator: str, joiner: str) -> SqlNode:
+        pairs = zip(row.columns, values, strict=True)
+        return combine(joiner, [BinOp(column, operator, value) for column, value in pairs])
+
+    if isinstance(other, RowRef):
+        values: list[SqlNode] = list(other.columns)
+    else:
+        assert isinstance(other, (Param, Literal)), f"cannot compare a key with {other!r}"
+        value: Any = other.value
+        if op in ("IN", "NOT IN"):
+            any_of = combine(
+                "OR", [compare([Param(value=v) for v in key], "=", "AND") for key in value]
+            )
+            return any_of if op == "IN" else UnaryOp("NOT", any_of)
+        if value is None:
+            operator = "IS" if op in ("=", "IS") else "IS NOT"
+            nulls: list[SqlNode] = [Literal(None)] * len(row.columns)
+            return compare(nulls, operator, "AND" if operator == "IS" else "OR")
+        values = [Param(value=v) for v in value]
+    return compare(values, node.op, "AND" if op == "=" else "OR")
 
 
 class SQLBuilder(ABC):
@@ -99,6 +134,8 @@ class SQLBuilder(ABC):
                 self._emit_exists(node, parts, params)
             case ColumnRef():
                 self._emit_column_ref(node, parts, params)
+            case RowRef():
+                raise TypeError("A composite key can only be compared, not selected or sorted by.")
             case Star():
                 self._emit_star(node, parts, params)
             case BinOp():
@@ -196,6 +233,20 @@ class SQLBuilder(ABC):
         # Special case: IN / NOT IN with a list Param → expand to (?, ?, ...)
         from nextorm.sql.nodes import Param as _Param  # noqa: PLC0415
 
+        if isinstance(node.left, RowRef) or isinstance(node.right, RowRef):
+            self._emit(_expand_row_comparison(node), parts, params)
+            return
+
+        # "= NULL" matches nothing: filter(x=None) and x == None mean IS NULL
+        if (
+            node.op in ("=", "<>", "!=")
+            and isinstance(node.right, (_Param, Literal))
+            and node.right.value is None
+        ):
+            self._emit(node.left, parts, params)
+            parts.append(" IS NULL" if node.op == "=" else " IS NOT NULL")
+            return
+
         if (
             node.op.upper() in ("IN", "NOT IN")
             and isinstance(node.right, _Param)
@@ -235,7 +286,7 @@ class SQLBuilder(ABC):
         sep = " " if op_upper.isalpha() else ""
         parts.append(f"{node.op}{sep}")
         # Parenthesise complex sub-expressions under NOT/EXISTS
-        needs_paren = isinstance(node.operand, BinOp)
+        needs_paren = isinstance(node.operand, (BinOp, Select))
         if needs_paren:
             parts.append("(")
         self._emit(node.operand, parts, params)

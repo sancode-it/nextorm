@@ -349,7 +349,8 @@ def test_set_relation_reverse_column_and_reverse_columns() -> None:
     schema = build_schema([X3, Y3])
     join_table = schema["x3_y3"]
     col_names = {c.name for c in join_table.columns}
-    assert col_names == {"x3_id", "x_ref_id"}
+    # Both sides describe one join table, so the names given on either of them count
+    assert col_names == {"y_ref_id", "x_ref_id"}
 
 
 def test_set_relation_reverse() -> None:

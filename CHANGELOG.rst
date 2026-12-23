@@ -6,6 +6,19 @@ Changelog
 
 **Fixes:**
 
+- Every relation operation now works when a primary key spans several columns:
+  filters and comparisons, joins, ``prefetch()``, ``add()``, ``remove()``,
+  ``clear()``, ``in``, cascading deletes and many-to-many relations.
+- Many-to-many join tables take their column types from the keys they reference,
+  so string and UUID keys work. ``table=``, ``column=`` and ``columns=`` count on
+  either side and are used by queries, not only by the DDL. An entity related to
+  itself gets its own join table. Existing join tables whose columns were
+  overridden on one side only, or typed as integers, are not altered.
+- ``x in entity.relation`` queries work on PostgreSQL and MariaDB.
+- Comparing with ``None`` (``filter(x=None)``, ``x == None``) means ``IS NULL``.
+- Setting a nullable reference to ``NULL`` on cascade stored the text ``'NULL'``.
+- ``len()`` of a loaded collection no longer queries the database, so prefetched
+  collections can be iterated with ``AsyncDatabase``.
 - Table, column and alias names that are reserved words in SQLite, PostgreSQL or
   MariaDB (``user``, ``order``, …) or contain capitals are now quoted in every
   statement, with backticks on MariaDB. Before, an entity named ``User`` could

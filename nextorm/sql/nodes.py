@@ -47,6 +47,7 @@ __all__ = [
     "FuncCall",
     "ExistsNode",
     "ColumnRef",
+    "RowRef",
     "Star",
     "BinOp",
     "UnaryOp",
@@ -150,6 +151,17 @@ class ColumnRef:
 
     column: str
     table: str | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class RowRef:
+    """Several columns compared as one value, such as a composite key.
+
+    Valid as an operand of ``=``, ``<>``, ``IN``, ``NOT IN``, ``IS`` and
+    ``IS NOT``.  The builders spell the comparison out column by column.
+    """
+
+    columns: tuple[ColumnRef, ...]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -444,6 +456,7 @@ type SqlNode = (  # noqa: UP040
     | FuncCall
     | ExistsNode
     | ColumnRef
+    | RowRef
     | Star
     | BinOp
     | UnaryOp

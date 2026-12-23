@@ -79,15 +79,21 @@ class EntityProxy:
     construction is only needed in tests or advanced usage.
     """
 
-    __slots__ = ("_table_name",)
+    __slots__ = ("_entity_cls", "_table_name")
 
-    def __init__(self, table_name: str) -> None:
+    def __init__(self, table_name: str, entity_cls: type[Entity] | None = None) -> None:
         object.__setattr__(self, "_table_name", table_name)
+        object.__setattr__(self, "_entity_cls", entity_cls)
 
     def __getattr__(self, name: str) -> Any:
         """Return a :class:`~nextorm.expr.ColumnExpr` for *name* on the proxied table."""
         from nextorm.expr import ColumnExpr as _CE  # noqa: PLC0415
 
+        entity_cls = object.__getattribute__(self, "_entity_cls")
+        if entity_cls is not None:
+            ri = entity_cls._relations_.get(name)
+            if ri is not None and ri.spec.kind == RelationKind.SINGLE:
+                return getattr(entity_cls, name)  # compares the foreign key
         return _CE(name, object.__getattribute__(self, "_table_name"))
 
 
@@ -127,6 +133,7 @@ def _resolve_order_attr(
     * Otherwise *name* is treated as a scalar field and a
       :class:`~nextorm.expr.ColumnExpr` is returned.
     """
+    from nextorm._relations import fk_columns, join_on, pk_columns  # noqa: PLC0415
     from nextorm.entity import _resolve_entity_target  # noqa: PLC0415
     from nextorm.expr import ColumnExpr  # noqa: PLC0415
 
@@ -137,19 +144,12 @@ def _resolve_order_attr(
             target_cls = _resolve_entity_target(ri.spec.target)
             if target_cls is not None:  # pragma: no branch
                 target_table: str = target_cls._table_name_
-                fk_col = ri.spec.column or f"{name}_id"
-                pk_fields: tuple[str, ...] = getattr(target_cls, "_pk_fields_", ())
-                if pk_fields:  # pragma: no branch
-                    pk_attr = pk_fields[0]
-                    if pk_attr in target_cls._fields_:
-                        pk_col = target_cls._fields_[pk_attr].spec.column or pk_attr
-                    else:
-                        rel_pk = target_cls._relations_.get(pk_attr)
-                        pk_col = (rel_pk.spec.column if rel_pk else None) or f"{pk_attr}_id"
-                    on = BinOp(
-                        ColumnRef(fk_col, current_table),
-                        "=",
-                        ColumnRef(pk_col, target_table),
+                if target_cls._pk_fields_:  # pragma: no branch
+                    on = join_on(
+                        fk_columns(ri, target_cls),
+                        current_table,
+                        pk_columns(target_cls),
+                        target_table,
                     )
                     accum.add_join(current_table, target_table, on)
                 return _OrderByRelProxy(target_cls, target_table, accum)
@@ -548,7 +548,7 @@ class QuerySet[ET: Entity]:
                 pass  # fall through to proxy-based approach
 
         # Fallback: proxy-based evaluation for simple conditions.
-        proxy = EntityProxy(self._table.name)
+        proxy = EntityProxy(self._table.name, self._entity_class)
         cond = predicate(proxy)
         return self.filter(cond)
 
@@ -1299,168 +1299,20 @@ class QuerySet[ET: Entity]:
 
     def _do_prefetch(self, results: list[ET]) -> None:
         """Execute prefetch queries and attach results to *results*."""
-        if not results:
-            return
-        entity_cls = self._entity_class
-        pk_fields = entity_cls._pk_fields_
-        if not pk_fields:
-            return
+        from nextorm._prefetch import prefetch_plan  # noqa: PLC0415
 
-        from nextorm.database import _get_pk_val  # noqa: PLC0415
-
-        owner_pks = [_get_pk_val(obj) for obj in results]
-        owner_by_pk: dict[Any, ET] = {
-            _get_pk_val(obj): obj for obj in results if _get_pk_val(obj) is not None
-        }
-
-        for rel_name in self._prefetches:
-            ri = entity_cls._relations_.get(rel_name)
-            if ri is None:
-                raise ValueError(f"Entity {entity_cls.__name__!r} has no relation {rel_name!r}.")
-            from nextorm.collection import RelatedCollection  # noqa: PLC0415
-            from nextorm.fields import RelationKind  # noqa: PLC0415
-
-            if ri.spec.kind != RelationKind.SET:
-                # Batch-load Single (FK) relation: collect all FK ids, one IN query,
-                # cache loaded objects on each result entity to avoid N+1 SELECT.
-                from nextorm.entity import _resolve_entity_target  # noqa: PLC0415
-
-                resolved_target = _resolve_entity_target(ri.spec.target)
-                if resolved_target is None:
-                    continue
-                target_cls = cast("type[Entity]", resolved_target)
-                target_pk_field = target_cls._pk_field_
-                if target_pk_field is None:
-                    continue
-                fk_key = f"_{rel_name}_id"
-                obj_key = f"_{rel_name}_obj"
-                fk_ids = [vars(obj).get(fk_key) for obj in results]
-                unique_fk_ids = list(dict.fromkeys(fk for fk in fk_ids if fk is not None))
-                if not unique_fk_ids:
-                    for obj in results:
-                        vars(obj)[obj_key] = None
-                    continue
-                target_pk_col = target_cls._fields_[target_pk_field].spec.column or target_pk_field
-                ph = "?" if self._db._provider == "sqlite" else "%s"
-                placeholders = ", ".join(ph for _ in unique_fk_ids)
-                target_rows = self._db._execute(
-                    f"SELECT * FROM {target_cls._table_name_} "
-                    f"WHERE {target_pk_col} IN ({placeholders})",
-                    unique_fk_ids,
-                )
-                target_qs = self._db.select(target_cls)
-                related_by_pk: dict[Any, Any] = {}
-                for trow in target_rows:
-                    tobj = target_qs._map_row(trow)
-                    tpk = getattr(tobj, target_pk_field)
-                    related_by_pk[tpk] = tobj
-                for obj, fk_id in zip(results, fk_ids, strict=True):
-                    vars(obj)[obj_key] = related_by_pk.get(fk_id) if fk_id is not None else None
-                continue
-
-            target = ri.spec.target
-            from nextorm.entity import (  # noqa: PLC0415
-                _matches_entity,
-                _resolve_entity_target,
-            )
-
-            resolved = _resolve_entity_target(target)
-            if resolved is None:
-                continue  # Can't prefetch unresolved forward-ref
-            target_cls = cast("type[Entity]", resolved)
-
-            # Determine if M2M or O2M
-            owner_cls = entity_cls
-            is_m2m = any(
-                r.spec.kind == RelationKind.SET and _matches_entity(r.spec.target, owner_cls)
-                for r in target_cls._relations_.values()
-            )
-
-            if is_m2m:
-                join_table = "_".join(sorted([owner_cls._table_name_, target_cls._table_name_]))
-                owner_col = f"{owner_cls._table_name_}_id"
-                ph = "?" if self._db._provider == "sqlite" else "%s"
-                inline = ", ".join(ph for _ in owner_pks)
-                _sql = f"SELECT * FROM {join_table} WHERE {owner_col} IN ({inline})"
-                join_rows = self._db._execute(_sql, owner_pks)
-                # Build owner_pk → [target_pk]
-                target_pks_for: dict[Any, list[Any]] = {}
-                for jrow in join_rows:
-                    owner_pk_val = jrow[0] if jrow[0] in owner_by_pk else jrow[1]
-                    target_pk_val = jrow[1] if owner_pk_val == jrow[0] else jrow[0]
-                    target_pks_for.setdefault(owner_pk_val, []).append(target_pk_val)
-
-                if not target_pks_for:
-                    # No related items — attach empty caches
-                    for obj in results:
-                        col_obj: RelatedCollection[Any] = RelatedCollection(obj, ri, self._db)
-                        col_obj._cache = []
-                        vars(obj)[f"_{rel_name}_col"] = col_obj
-                    continue
-
-                all_target_pks = [pk for pks in target_pks_for.values() for pk in pks]
-                target_pk_field = target_cls._pk_field_
-                assert target_pk_field is not None
-                target_pk_col = target_cls._fields_[target_pk_field].spec.column or target_pk_field
-                all_inline = ", ".join(
-                    "?" if self._db._provider == "sqlite" else "%s" for _ in all_target_pks
-                )
-                target_rows = self._db._execute(
-                    f"SELECT * FROM {target_cls._table_name_} "
-                    f"WHERE {target_pk_col} IN ({all_inline})",
-                    all_target_pks,
-                )
-                target_qs = self._db.select(target_cls)
-                target_by_pk: dict[Any, Any] = {}
-                for trow in target_rows:
-                    tobj = target_qs._map_row(trow)
-                    tpk = getattr(tobj, target_pk_field)
-                    target_by_pk[tpk] = tobj
-
-                for obj in results:
-                    opk = _get_pk_val(obj)
-                    related_objs = [
-                        target_by_pk[tpk]
-                        for tpk in target_pks_for.get(opk, [])
-                        if tpk in target_by_pk
-                    ]
-                    col: RelatedCollection[Any] = RelatedCollection(obj, ri, self._db)
-                    col._cache = related_objs
-                    vars(obj)[f"_{rel_name}_col"] = col
+        plan = prefetch_plan(self._db, self._entity_class, self._prefetches, results)
+        answer: Any = None  # a generator is started by sending None
+        while True:
+            try:
+                target, query = plan.send(answer)
+            except StopIteration:
+                return
+            if target is None:
+                assert self._db._builder is not None
+                answer = self._db._execute(*self._db._builder.render(query))
             else:
-                # O2M — find back-ref FK column on target
-                back_ref = next(
-                    (
-                        r
-                        for r in target_cls._relations_.values()
-                        if r.spec.kind == RelationKind.SINGLE
-                        and _matches_entity(r.spec.target, entity_cls)
-                    ),
-                    None,
-                )
-                if back_ref is None:
-                    continue
-                fk_col = f"{back_ref.name}_id"
-                ph = "?" if self._db._provider == "sqlite" else "%s"
-                inline = ", ".join(ph for _ in owner_pks)
-                target_rows = self._db._execute(
-                    f"SELECT * FROM {target_cls._table_name_} WHERE {fk_col} IN ({inline})",
-                    owner_pks,
-                )
-                target_qs = self._db.select(target_cls)
-                # Group target rows by FK value
-                grouped: dict[Any, list[Any]] = {pk: [] for pk in owner_pks}
-                for trow in target_rows:
-                    tobj = target_qs._map_row(trow)
-                    fk_val = vars(tobj).get(f"_{back_ref.name}_id")
-                    if fk_val in grouped:  # pragma: no branch
-                        grouped[fk_val].append(tobj)
-
-                for obj in results:
-                    opk = _get_pk_val(obj)
-                    col2: RelatedCollection[Any] = RelatedCollection(obj, ri, self._db)
-                    col2._cache = grouped.get(opk, [])
-                    vars(obj)[f"_{rel_name}_col"] = col2
+                answer = self._db.select(target).filter(query).fetch_all()
 
 
 def _param(value: Any) -> SqlNode:

@@ -18,6 +18,18 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator  # noqa: TC003
 from typing import TYPE_CHECKING, Any, cast
 
+from nextorm._relations import (
+    JoinTable,
+    back_set,
+    back_single,
+    fk_columns,
+    join_on,
+    join_table,
+    key_values,
+    match,
+    pk_columns,
+)
+
 if TYPE_CHECKING:
     from nextorm.database import Database
     from nextorm.entity import Entity, RelationInfo
@@ -90,7 +102,7 @@ class RelatedCollection[ET: Entity]:
                 f"Cannot resolve forward-reference target '{tname}'. "
                 "Ensure the entity is defined and registered."
             )
-        return cast("type[Entity]", resolved)
+        return resolved
 
     def _is_m2m(self) -> bool:
         """Return True when the relation is many-to-many (join table exists).
@@ -101,37 +113,14 @@ class RelatedCollection[ET: Entity]:
         unrelated Set pointing at the owner (e.g. User has both Set[Shop]
         via 'owner' and Set[Shop] via 'followers').
         """
-        from nextorm.entity import _matches_entity  # noqa: PLC0415
-        from nextorm.fields import RelationKind  # noqa: PLC0415
+        return back_set(type(self._owner), self._ri, self._resolve_target()) is not None
 
-        target_cls = self._resolve_target()
-        owner_cls = type(self._owner)
-        reverse_name = getattr(self._ri.spec, "reverse", None)
-        if reverse_name is not None:
-            back_ri = target_cls._relations_.get(reverse_name)
-            if back_ri is not None:
-                return back_ri.spec.kind == RelationKind.SET
-        # Fallback: check if any Set on target points back at the owner.
-        return any(
-            r.spec.kind == RelationKind.SET and _matches_entity(r.spec.target, owner_cls)
-            for r in target_cls._relations_.values()
-        )
+    def _join_table(self) -> JoinTable:
+        return join_table(type(self._owner), self._ri, self._resolve_target())
 
-    def _join_table_name(self) -> str:
-        target_cls = self._resolve_target()
-        owner_table = type(self._owner)._table_name_
-        target_table = target_cls._table_name_
-        return "_".join(sorted([owner_table, target_table]))
-
-    def _target_pk_col(self) -> str:
-        """Return the actual PK column name for the target entity."""
-        from nextorm.entity import _pk_col_for_field  # noqa: PLC0415
-
-        target_cls = self._resolve_target()
-        pk_fields: tuple[str, ...] = getattr(target_cls, "_pk_fields_", ())
-        if not pk_fields:
-            return "id"
-        return _pk_col_for_field(target_cls, pk_fields[0])
+    def _back_ref(self) -> RelationInfo | None:
+        """Return the ``Single`` on the target behind a one-to-many collection."""
+        return back_single(type(self._owner), self._ri, self._resolve_target())
 
     def _build_queryset(self) -> QuerySet[ET]:
         """Return a :class:`~nextorm.query.QuerySet` scoped to this collection."""
@@ -140,75 +129,28 @@ class RelatedCollection[ET: Entity]:
         qs: QuerySet[ET] = db.select(target_cls)  # type: ignore[arg-type]
 
         if self._is_m2m():
-            # M2M — join through the join table
-            join_table = self._join_table_name()
-            owner_table = type(self._owner)._table_name_
-            owner_pk = self._owner_pk()
-            target_table = target_cls._table_name_
-            # Use the actual PK column of the target entity (may not be 'id')
-            target_pk_col = self._target_pk_col()
-
-            from nextorm.sql.nodes import BinOp, ColumnRef, Param  # noqa: PLC0415
-
-            # SELECT target.* FROM target JOIN <join> ON target.<pk> = <join>.target_id
-            # WHERE <join>.owner_id = <pk>
-            join_cond = BinOp(
-                ColumnRef(target_pk_col, target_table),
-                "=",
-                ColumnRef(f"{target_table}_id", join_table),
+            # SELECT target.* FROM target JOIN <join> ON target.<pk> = <join>.<target>
+            # WHERE <join>.<owner> = <pk>
+            layout = self._join_table()
+            join_cond = join_on(
+                pk_columns(target_cls),
+                target_cls._table_name_,
+                layout.target_columns,
+                layout.name,
             )
-            owner_cond = BinOp(
-                ColumnRef(f"{owner_table}_id", join_table),
-                "=",
-                Param(value=owner_pk),
+            owner_cond = match(layout.owner_columns, self._owner_pk(), layout.name)
+            return qs.join(layout.name, join_cond).filter(owner_cond)
+
+        # O2M — filter by FK column(s) on target side
+        owner_cls = type(self._owner)
+        back_ref = self._back_ref()
+        if back_ref is None:
+            raise RuntimeError(
+                f"Cannot find Single back-reference on "
+                f"{target_cls.__name__} pointing at {owner_cls.__name__}. "
+                "Ensure a Single[...] attribute is declared on the target."
             )
-            return qs.join(join_table, join_cond).filter(owner_cond)
-        else:
-            # O2M — filter by FK column on target side
-            owner_cls = type(self._owner)
-            owner_pk = self._owner_pk()
-
-            # Find the Single back-ref on target pointing at us
-            from nextorm.entity import _matches_entity  # noqa: PLC0415
-            from nextorm.fields import RelationKind  # noqa: PLC0415
-
-            back_ref = next(
-                (
-                    r
-                    for r in target_cls._relations_.values()
-                    if r.spec.kind == RelationKind.SINGLE
-                    and _matches_entity(r.spec.target, owner_cls)
-                ),
-                None,
-            )
-            if back_ref is None:
-                raise RuntimeError(
-                    f"Cannot find Single back-reference on "
-                    f"{target_cls.__name__} pointing at {owner_cls.__name__}. "
-                    "Ensure a Single[...] attribute is declared on the target."
-                )
-
-            from nextorm.sql.nodes import BinOp, ColumnRef, Param  # noqa: PLC0415
-
-            # For composite-PK owners, the FK on the target has multiple columns.
-            if isinstance(owner_pk, tuple):
-                from nextorm.entity import _derive_composite_fk_cols  # noqa: PLC0415
-
-                fk_col_names = _derive_composite_fk_cols(back_ref.name, owner_cls)
-                if len(fk_col_names) == len(owner_pk):  # pyright: ignore[reportUnknownArgumentType]
-                    # Build AND of individual column conditions
-                    cond: BinOp = BinOp(ColumnRef(fk_col_names[0]), "=", Param(value=owner_pk[0]))
-                    for col_name, pk_part in zip(fk_col_names[1:], owner_pk[1:], strict=False):  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
-                        cond = BinOp(
-                            cond,
-                            "AND",
-                            BinOp(ColumnRef(col_name), "=", Param(value=pk_part)),
-                        )
-                    return qs.filter(cond)
-
-            # Simple (single-column) FK
-            fk_col = back_ref.spec.column or f"{back_ref.name}_id"
-            return qs.filter(BinOp(ColumnRef(fk_col), "=", Param(value=owner_pk)))
+        return qs.filter(match(fk_columns(back_ref, owner_cls), self._owner_pk()))
 
     def _ensure_loaded(self) -> list[ET]:
         """Load all items into the cache and return it."""
@@ -232,7 +174,7 @@ class RelatedCollection[ET: Entity]:
 
     def __len__(self) -> int:
         """Return the number of related objects via ``SELECT COUNT(*)``."""
-        return self.count()
+        return self.count() if self._cache is None else len(self._cache)
 
     def __contains__(self, item: object) -> bool:
         target_cls = self._resolve_target()
@@ -245,72 +187,39 @@ class RelatedCollection[ET: Entity]:
             return False
 
         if self._is_m2m():
-            join_table = self._join_table_name()
-            owner_table = type(self._owner)._table_name_
-            target_table = target_cls._table_name_
-            owner_pk = self._owner_pk()
+            layout = self._join_table()
             db = self._require_db()
 
-            from nextorm.sql.nodes import (  # noqa: PLC0415
-                BinOp,
-                ColumnRef,
-                Param,
-                Select,
-                Star,
-            )
+            from nextorm.sql.nodes import BinOp, Select, Star  # noqa: PLC0415
 
             stmt = Select(
                 columns=(Star(),),
-                from_table=join_table,
+                from_table=layout.name,
                 where=BinOp(
-                    BinOp(
-                        ColumnRef(f"{owner_table}_id"),
-                        "=",
-                        Param(value=owner_pk),
-                    ),
+                    match(layout.owner_columns, self._owner_pk()),
                     "AND",
-                    BinOp(
-                        ColumnRef(f"{target_table}_id"),
-                        "=",
-                        Param(value=pk),
-                    ),
+                    match(layout.target_columns, pk),
                 ),
                 limit=1,
             )
             assert db._builder is not None
             sql, params = db._builder.render(stmt)
             return bool(db._execute(sql, params))
-        else:
-            # Check whether the FK column on target points to our owner
-            back_ref_name = self._ri.spec.reverse
-            if back_ref_name is None:
-                owner_cls = type(self._owner)
-                from nextorm.entity import _matches_entity as _me  # noqa: PLC0415
-                from nextorm.fields import RelationKind  # noqa: PLC0415
 
-                back_ref = next(
-                    (
-                        r
-                        for r in target_cls._relations_.values()
-                        if r.spec.kind == RelationKind.SINGLE and _me(r.spec.target, owner_cls)
-                    ),
-                    None,
-                )
-                if back_ref is None:
-                    return False
-                back_ref_name = back_ref.name
-            br_id = f"_{back_ref_name}_id"
-            br_obj = f"_{back_ref_name}_obj"
-            stored = item.__dict__.get(br_id) or item.__dict__.get(br_obj)
-            if stored is None:
-                return False
-            if isinstance(stored, int):
-                return bool(stored == self._owner_pk())
-            from nextorm.database import _get_pk_val as _gpv  # noqa: PLC0415
-            from nextorm.entity import Entity as _Entity  # noqa: PLC0415
+        # Check whether the FK on target points to our owner
+        back_ref = self._back_ref()
+        if back_ref is None:
+            return False
+        stored = item.__dict__.get(f"_{back_ref.name}_id")
+        if stored is None:
+            stored = item.__dict__.get(f"_{back_ref.name}_obj")
+        if stored is None:
+            return False
+        from nextorm.entity import Entity as _Entity  # noqa: PLC0415
 
-            stored_pk = _gpv(stored) if isinstance(stored, _Entity) else None
-            return bool(stored_pk == self._owner_pk())
+        if isinstance(stored, _Entity):
+            stored = _get_pk_val(stored)
+        return bool(stored == self._owner_pk())
 
     # ------------------------------------------------------------------
     # Query methods
@@ -452,42 +361,25 @@ class RelatedCollection[ET: Entity]:
                 f"Cannot add to '{self._ri.name}': owner entity has no primary key. "
                 "Save or flush the owner first."
             )
-        owner_cls = type(self._owner)
 
         if self._is_m2m():
-            join_table = self._join_table_name()
-            owner_table = owner_cls._table_name_
-            target_cls = self._resolve_target()
-            target_table = target_cls._table_name_
+            layout = self._join_table()
 
             from nextorm.database import _get_pk_val as _gpv  # noqa: PLC0415
             from nextorm.sql.nodes import Insert, Param  # noqa: PLC0415
 
-            owner_col = f"{owner_table}_id"
-            target_col = f"{target_table}_id"
             assert db._builder is not None
             for item in flat_items:
-                item_pk = _gpv(item)
+                values = (*key_values(owner_pk), *key_values(_gpv(item)))
                 stmt = Insert(
-                    table=join_table,
-                    columns=(owner_col, target_col),
-                    values=(Param(value=owner_pk), Param(value=item_pk)),
+                    table=layout.name,
+                    columns=(*layout.owner_columns, *layout.target_columns),
+                    values=tuple(Param(value=v) for v in values),
                 )
                 sql, params = db._builder.render(stmt)
                 db._execute_dml(sql, params)
         else:
-            target_cls = self._resolve_target()
-            from nextorm.entity import _matches_entity as _me  # noqa: PLC0415
-            from nextorm.fields import RelationKind  # noqa: PLC0415
-
-            back_ref = next(
-                (
-                    r
-                    for r in target_cls._relations_.values()
-                    if r.spec.kind == RelationKind.SINGLE and _me(r.spec.target, owner_cls)
-                ),
-                None,
-            )
+            back_ref = self._back_ref()
             if back_ref is None:
                 raise RuntimeError(f"Cannot add to {self._ri.name}: no Single back-reference found.")
             for item in flat_items:
@@ -517,51 +409,28 @@ class RelatedCollection[ET: Entity]:
 
         db = self._require_db()
         owner_pk = self._owner_pk()
-        owner_cls = type(self._owner)
 
         if self._is_m2m():
-            join_table = self._join_table_name()
-            owner_table = owner_cls._table_name_
-            target_cls = self._resolve_target()
-            target_table = target_cls._table_name_
+            layout = self._join_table()
 
             from nextorm.database import _get_pk_val as _gpv  # noqa: PLC0415
-            from nextorm.sql.nodes import (  # noqa: PLC0415
-                BinOp,
-                ColumnRef,
-                Delete,
-                Param,
-            )
+            from nextorm.sql.nodes import BinOp, Delete  # noqa: PLC0415
 
-            owner_col = f"{owner_table}_id"
-            target_col = f"{target_table}_id"
             assert db._builder is not None
             for item in flat_items:
-                item_pk = _gpv(item)
                 stmt = Delete(
-                    table=join_table,
+                    table=layout.name,
                     where=BinOp(
-                        BinOp(ColumnRef(owner_col), "=", Param(value=owner_pk)),
+                        match(layout.owner_columns, owner_pk),
                         "AND",
-                        BinOp(ColumnRef(target_col), "=", Param(value=item_pk)),
+                        match(layout.target_columns, _gpv(item)),
                     ),
                 )
                 sql, params = db._builder.render(stmt)
                 db._execute_dml(sql, params)
         else:
-            target_cls = self._resolve_target()
-            from nextorm.entity import _matches_entity as _me  # noqa: PLC0415
-            from nextorm.fields import RelationKind  # noqa: PLC0415
-
             # Find any Single back-reference (nullable or not) on the target
-            back_ref = next(
-                (
-                    r
-                    for r in target_cls._relations_.values()
-                    if r.spec.kind == RelationKind.SINGLE and _me(r.spec.target, owner_cls)
-                ),
-                None,
-            )
+            back_ref = self._back_ref()
             if back_ref is None:
                 raise RuntimeError(
                     f"Cannot remove from {self._ri.name}: no Single "
@@ -582,60 +451,31 @@ class RelatedCollection[ET: Entity]:
         """Remove all items from this collection."""
         db = self._require_db()
         owner_pk = self._owner_pk()
-        owner_cls = type(self._owner)
 
         if self._is_m2m():
-            join_table = self._join_table_name()
-            owner_table = owner_cls._table_name_
-            from nextorm.sql.nodes import (  # noqa: PLC0415
-                BinOp,
-                ColumnRef,
-                Delete,
-                Param,
-            )
+            layout = self._join_table()
+            from nextorm.sql.nodes import Delete  # noqa: PLC0415
 
-            owner_col = f"{owner_table}_id"
             assert db._builder is not None
-            stmt = Delete(
-                table=join_table,
-                where=BinOp(ColumnRef(owner_col), "=", Param(value=owner_pk)),
-            )
+            stmt = Delete(table=layout.name, where=match(layout.owner_columns, owner_pk))
             sql, params = db._builder.render(stmt)
             db._execute_dml(sql, params)
         else:
             target_cls = self._resolve_target()
-            from nextorm.entity import _matches_entity as _me  # noqa: PLC0415
-            from nextorm.fields import RelationKind  # noqa: PLC0415
-
-            back_ref = next(
-                (
-                    r
-                    for r in target_cls._relations_.values()
-                    if r.spec.kind == RelationKind.SINGLE
-                    and r.spec.nullable
-                    and _me(r.spec.target, owner_cls)
-                ),
-                None,
-            )
-            if back_ref is None:
+            back_ref = self._back_ref()
+            if back_ref is None or not back_ref.spec.nullable:
                 raise RuntimeError(
                     f"Cannot clear {self._ri.name}: no nullable Single "
                     "back-reference found. Declare Single[...| None] on the target."
                 )
-            fk_col = f"{back_ref.name}_id"
-            from nextorm.sql.nodes import (  # noqa: PLC0415
-                BinOp,
-                ColumnRef,
-                Literal,
-                Param,
-                Update,
-            )
+            columns = fk_columns(back_ref, type(self._owner))
+            from nextorm.sql.nodes import Literal, Update  # noqa: PLC0415
 
             assert db._builder is not None
             stmt_u = Update(
                 table=target_cls._table_name_,
-                assignments=((fk_col, Literal(None)),),
-                where=BinOp(ColumnRef(fk_col), "=", Param(value=owner_pk)),
+                assignments=tuple((column, Literal(None)) for column in columns),
+                where=match(columns, owner_pk),
             )
             sql, params = db._builder.render(stmt_u)
             db._execute_dml(sql, params)
@@ -669,8 +509,7 @@ class RelatedCollection[ET: Entity]:
                 f"Use {self._resolve_target().__name__}.drop_table() instead."
             )
         db = self._require_db()
-        join_table = self._join_table_name()
-        db.drop_table(join_table, if_exists=True, with_all_data=with_all_data)
+        db.drop_table(self._join_table().name, if_exists=True, with_all_data=with_all_data)
 
     def create(self, **kwargs: Any) -> ET:
         """Create a related entity and immediately link it to this collection.

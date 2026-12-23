@@ -996,31 +996,6 @@ def test_o2m_remove_with_required_fk_deletes_item(req_o2m_db: Database) -> None:
 
 
 # ---------------------------------------------------------------------------
-# _target_pk_col() returns "id" when target has no pk_fields (line 135)
-# ---------------------------------------------------------------------------
-
-
-def test_target_pk_col_returns_id_when_no_pk_fields(o2m_db: Database) -> None:
-    """_target_pk_col() returns 'id' when target entity has no _pk_fields_ (line 135)."""
-    from nextorm.collection import RelatedCollection
-    from nextorm.entity import RelationInfo
-    from nextorm.fields import RelationKind, RelationSpec
-
-    with db_session:
-        post = ColPost(title="PKless")
-
-    class _FakeTarget:
-        _pk_fields_: tuple[()] = ()
-        _table_name_ = "fake"
-
-    ri = RelationInfo("items", RelationSpec(kind=RelationKind.SET, target=ColComment))
-    col: RelatedCollection[Any] = RelatedCollection(post, ri, o2m_db)
-    col._resolve_target = lambda: _FakeTarget  # type: ignore[method-assign,return-value,assignment]
-    result = col._target_pk_col()
-    assert result == "id"
-
-
-# ---------------------------------------------------------------------------
 # _is_m2m(): reverse_name set but back_ri is None → fallback (line 114→117)
 # ---------------------------------------------------------------------------
 
@@ -1045,69 +1020,6 @@ def test_is_m2m_reverse_name_set_but_back_ri_none_uses_fallback(
     # ColComment has no Set pointing back at ColPost → fallback returns False (O2M)
     result = col._is_m2m()
     assert result is False
-
-
-# ---------------------------------------------------------------------------
-# _build_queryset() composite FK O2M (lines 197-209)
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# _build_queryset() composite FK O2M (lines 197-209)
-# ---------------------------------------------------------------------------
-
-
-def test_o2m_build_queryset_composite_fk_owner(o2m_db: Database) -> None:
-    """O2M _build_queryset with composite-PK owner builds AND conditions (lines 197-209)."""
-    from nextorm.collection import RelatedCollection
-    from nextorm.entity import RelationInfo
-    from nextorm.fields import RelationKind, RelationSpec
-
-    with db_session:
-        post = ColPost(title="CompFK")
-
-    post.comments.add(ColComment(text="child"))
-    ri = RelationInfo("comments", RelationSpec(kind=RelationKind.SET, target=ColComment))
-    col: RelatedCollection[Any] = RelatedCollection(post, ri, o2m_db)
-    col._is_m2m = lambda: False  # type: ignore[method-assign]
-    # Simulate composite PK: return tuple (id, id) so isinstance(pk, tuple) is True
-    real_pk = post.__dict__.get("_field_id") or 1
-    col._owner_pk = lambda: (real_pk,)  # type: ignore[method-assign]
-    # Triggers _build_queryset() → composite FK branch (1-elem tuple → equal len → no loop body)
-    results = col.load()
-    assert len(results) == 1
-
-
-def test_o2m_build_queryset_composite_fk_owner_multi_col(o2m_db: Database) -> None:
-    """Composite FK with 2+ columns exercises the inner loop body (line 204)."""
-    from nextorm.collection import RelatedCollection
-    from nextorm.entity import RelationInfo
-    from nextorm.fields import RelationKind, RelationSpec
-
-    with db_session:
-        post = ColPost(title="CompFK2")
-
-    post.comments.add(ColComment(text="c"))
-    ri = RelationInfo("comments", RelationSpec(kind=RelationKind.SET, target=ColComment))
-    col: RelatedCollection[Any] = RelatedCollection(post, ri, o2m_db)
-    col._is_m2m = lambda: False  # type: ignore[method-assign]
-    real_pk = post.__dict__.get("_field_id") or 1
-    # Simulate a 2-element composite PK → triggers the for-loop body in the AND builder
-    col._owner_pk = lambda: (real_pk, real_pk)  # type: ignore[method-assign]
-
-    # Also patch _derive_composite_fk_cols to return 2 columns matching the 2-element PK
-    import nextorm.entity as _entity_mod  # noqa: PLC0415
-
-    orig_derive = _entity_mod._derive_composite_fk_cols
-
-    def fake_derive(name: str, owner_cls: Any) -> list[str]:
-        return ["post_id", "post_id"]
-
-    _entity_mod._derive_composite_fk_cols = fake_derive  # type: ignore[assignment]
-    try:
-        results = col.load()
-    finally:
-        _entity_mod._derive_composite_fk_cols = orig_derive
-    assert len(results) == 1
 
 
 def test_o2m_build_queryset_composite_pk_len_mismatch_falls_through(

@@ -16,7 +16,7 @@ keeping user-supplied data safely separated from SQL text.
 
 from __future__ import annotations
 
-from nextorm.sql.nodes import BinOp, ColumnRef, Literal, OrderItem, Param
+from nextorm.sql.nodes import BinOp, ColumnRef, Literal, OrderItem, Param, RowRef
 
 __all__ = ["ColumnExpr"]
 
@@ -69,6 +69,12 @@ class ColumnExpr:
         """
         if isinstance(value, ColumnExpr):
             return value.ref
+        from nextorm.entity import Entity  # noqa: PLC0415
+
+        if isinstance(value, Entity):
+            from nextorm.database import _get_pk_val  # noqa: PLC0415
+
+            value = _get_pk_val(value)
         return Param(value=value)
 
     # ------------------------------------------------------------------
@@ -140,3 +146,19 @@ class ColumnExpr:
     def dist_inner_product(self, vector: object) -> BinOp:
         """Negative inner product — pgvector ``<#>`` operator."""
         return BinOp(self.ref, "<#>", Param(value=vector))
+
+
+class RowExpr(ColumnExpr):
+    """The columns of a relation to an entity with a composite primary key."""
+
+    __slots__ = ("columns",)
+
+    columns: tuple[str, ...]
+
+    def __init__(self, columns: tuple[str, ...], table_name: str | None = None) -> None:
+        super().__init__(columns[0], table_name)
+        self.columns = columns
+
+    @property
+    def ref(self) -> RowRef:  # type: ignore[override]
+        return RowRef(tuple(ColumnRef(c, self.table_name) for c in self.columns))

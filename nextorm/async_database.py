@@ -28,8 +28,9 @@ import contextlib
 import sys
 import time
 import typing
-from typing import IO, TYPE_CHECKING, Any, cast, overload
+from typing import IO, TYPE_CHECKING, Any, overload
 
+from nextorm._relations import fk_values
 from nextorm.database import (
     _DDL_RENDERERS,
     _advance_sequence,
@@ -1033,28 +1034,9 @@ class AsyncDatabase:
                         from nextorm.database import _get_pk_val  # noqa: PLC0415
 
                         fk_val = _get_pk_val(related_entity)
-                if isinstance(fk_val, tuple):
-                    # Composite PK FK — expand to multiple column entries
-                    from nextorm.entity import (
-                        _derive_composite_fk_cols,  # noqa: PLC0415
-                    )
-
-                    fk_col_names = ri.spec.columns or _derive_composite_fk_cols(
-                        ri.name, ri.spec.target
-                    )
-                    _fk_tuple = cast("tuple[Any, ...]", fk_val)  # type: ignore[redundant-cast]
-                    for col_name, val in zip(fk_col_names, _fk_tuple, strict=False):
-                        if col_name in table_col_names:  # pragma: no branch
-                            cols_and_vals.append((col_name, val))
-                else:
-                    fk_col = (
-                        (ri.spec.columns[0] if ri.spec.columns else None)
-                        or ri.spec.column
-                        or f"{ri.name}_id"
-                    )
-                    if fk_col not in table_col_names:
-                        continue
-                    cols_and_vals.append((fk_col, fk_val))
+                for column, value in fk_values(ri, fk_val):
+                    if column in table_col_names:
+                        cols_and_vals.append((column, value))
         # STI: inject the discriminator column value for child entities
         disc_val = entity_cls._discriminator_val_
         if disc_val is not None and entity_cls._sti_parent_ is not None:
@@ -1118,27 +1100,9 @@ class AsyncDatabase:
         for ri in entity_cls._relations_.values():
             if ri.spec.kind == RelationKind.SINGLE:
                 fk_val = vars(entity).get(f"_{ri.name}_id")
-                if isinstance(fk_val, tuple):
-                    from nextorm.entity import (
-                        _derive_composite_fk_cols,  # noqa: PLC0415
-                    )
-
-                    fk_col_names = ri.spec.columns or _derive_composite_fk_cols(
-                        ri.name, ri.spec.target
-                    )
-                    _fk_tuple2 = cast("tuple[Any, ...]", fk_val)  # type: ignore[redundant-cast]
-                    for col_name, val in zip(fk_col_names, _fk_tuple2, strict=False):
-                        if col_name in table_col_names:  # pragma: no branch
-                            dbvals[col_name] = val
-                else:
-                    fk_col = (
-                        (ri.spec.columns[0] if ri.spec.columns else None)
-                        or ri.spec.column
-                        or f"{ri.name}_id"
-                    )
-                    if fk_col not in table_col_names:
-                        continue
-                    dbvals[fk_col] = fk_val
+                for column, value in fk_values(ri, fk_val):
+                    if column in table_col_names:
+                        dbvals[column] = value
         vars(entity)["_dbvals_"] = dbvals
         if "_read_cols_" not in vars(entity):  # pragma: no branch
             vars(entity)["_read_cols_"] = set()
@@ -1177,28 +1141,9 @@ class AsyncDatabase:
                         from nextorm.database import _get_pk_val  # noqa: PLC0415
 
                         fk_val = _get_pk_val(related_entity)
-                if isinstance(fk_val, tuple):
-                    # Composite PK FK — expand to multiple column entries
-                    from nextorm.entity import (
-                        _derive_composite_fk_cols,  # noqa: PLC0415
-                    )
-
-                    fk_col_names = ri.spec.columns or _derive_composite_fk_cols(
-                        ri.name, ri.spec.target
-                    )
-                    _fk_tuple = cast("tuple[Any, ...]", fk_val)  # type: ignore[redundant-cast]
-                    for col_name, val in zip(fk_col_names, _fk_tuple, strict=False):
-                        if col_name in table_col_names:  # pragma: no branch
-                            assignments.append((col_name, Param(value=val)))
-                else:
-                    fk_col = (
-                        (ri.spec.columns[0] if ri.spec.columns else None)
-                        or ri.spec.column
-                        or f"{ri.name}_id"
-                    )
-                    if fk_col not in table_col_names:
-                        continue
-                    assignments.append((fk_col, Param(value=fk_val)))
+                for column, value in fk_values(ri, fk_val):
+                    if column in table_col_names:
+                        assignments.append((column, Param(value=value)))
         # Option A — per-field optimistic concurrency check (async path).
         # Only columns in _dbvals_ (non-PK, non-volatile) are eligible.
         where = _build_pk_where(entity_cls, pk_val)
@@ -1705,167 +1650,21 @@ class AsyncQuerySet[ET: Entity]:
         print(sep, file=out)
 
     async def _do_async_prefetch(self, results: list[ET]) -> None:
-        """Execute async prefetch queries and attach results to *results*."""
-        if not results:
-            return
-        entity_cls = self._entity_class
-        pk_fields = entity_cls._pk_fields_
-        if not pk_fields:
-            return
+        """Async counterpart of :meth:`~nextorm.query.QuerySet._do_prefetch`."""
+        from nextorm._prefetch import prefetch_plan  # noqa: PLC0415
 
-        from nextorm.database import _get_pk_val  # noqa: PLC0415
-
-        owner_pks = [_get_pk_val(obj) for obj in results]
-        owner_by_pk: dict[Any, ET] = {
-            _get_pk_val(obj): obj for obj in results if _get_pk_val(obj) is not None
-        }
-        ph = "?" if self._db._provider == "sqlite" else "%s"
-
-        for rel_name in self._prefetches:
-            ri = entity_cls._relations_.get(rel_name)
-            if ri is None:
-                raise ValueError(f"Entity {entity_cls.__name__!r} has no relation {rel_name!r}.")
-
-            from nextorm.collection import RelatedCollection  # noqa: PLC0415
-            from nextorm.fields import RelationKind  # noqa: PLC0415
-
-            if ri.spec.kind != RelationKind.SET:
-                # Batch-load Single (FK) relation
-                from nextorm.entity import _resolve_entity_target  # noqa: PLC0415
-
-                resolved_target = _resolve_entity_target(ri.spec.target)
-                if resolved_target is None:
-                    continue
-                from typing import cast as _cast  # noqa: PLC0415
-
-                target_cls = _cast("type[Entity]", resolved_target)
-                target_pk_field = target_cls._pk_field_
-                if target_pk_field is None:
-                    continue
-                fk_key = f"_{rel_name}_id"
-                obj_key = f"_{rel_name}_obj"
-                fk_ids = [vars(obj).get(fk_key) for obj in results]
-                unique_fk_ids = list(dict.fromkeys(fk for fk in fk_ids if fk is not None))
-                if not unique_fk_ids:
-                    for obj in results:
-                        vars(obj)[obj_key] = None
-                    continue
-                target_pk_col = target_cls._fields_[target_pk_field].spec.column or target_pk_field
-                placeholders = ", ".join(ph for _ in unique_fk_ids)
-                target_rows = await self._db._execute(
-                    f"SELECT * FROM {target_cls._table_name_} "
-                    f"WHERE {target_pk_col} IN ({placeholders})",
-                    unique_fk_ids,
-                )
-                target_qs = self._db.aselect(target_cls)
-                related_by_pk: dict[Any, Any] = {}
-                for trow in target_rows:
-                    tobj = target_qs._map_row(trow)
-                    tpk = getattr(tobj, target_pk_field)
-                    related_by_pk[tpk] = tobj
-                for obj, fk_id in zip(results, fk_ids, strict=True):
-                    vars(obj)[obj_key] = related_by_pk.get(fk_id) if fk_id is not None else None
-                continue
-
-            target = ri.spec.target
-            from nextorm.entity import (  # noqa: PLC0415
-                _matches_entity,
-                _resolve_entity_target,
-            )
-
-            resolved = _resolve_entity_target(target)
-            if resolved is None:
-                continue
-            from typing import cast as _cast2  # noqa: PLC0415
-
-            target_cls = _cast2("type[Entity]", resolved)
-
-            owner_cls = entity_cls
-            is_m2m = any(
-                r.spec.kind == RelationKind.SET and _matches_entity(r.spec.target, owner_cls)
-                for r in target_cls._relations_.values()
-            )
-
-            if is_m2m:
-                join_table = "_".join(sorted([owner_cls._table_name_, target_cls._table_name_]))
-                owner_col = f"{owner_cls._table_name_}_id"
-                inline = ", ".join(ph for _ in owner_pks)
-                join_rows = await self._db._execute(
-                    f"SELECT * FROM {join_table} WHERE {owner_col} IN ({inline})",
-                    owner_pks,
-                )
-                target_pks_for: dict[Any, list[Any]] = {}
-                for jrow in join_rows:
-                    owner_pk_val = jrow[0] if jrow[0] in owner_by_pk else jrow[1]
-                    target_pk_val = jrow[1] if owner_pk_val == jrow[0] else jrow[0]
-                    target_pks_for.setdefault(owner_pk_val, []).append(target_pk_val)
-
-                if not target_pks_for:
-                    for obj in results:
-                        col_obj: RelatedCollection[Any] = RelatedCollection(obj, ri, self._db)  # type: ignore[arg-type]
-                        col_obj._cache = []
-                        vars(obj)[f"_{rel_name}_col"] = col_obj
-                    continue
-
-                all_target_pks = [pk for pks in target_pks_for.values() for pk in pks]
-                target_pk_field = target_cls._pk_field_
-                assert target_pk_field is not None
-                target_pk_col = target_cls._fields_[target_pk_field].spec.column or target_pk_field
-                all_inline = ", ".join(ph for _ in all_target_pks)
-                target_rows = await self._db._execute(
-                    f"SELECT * FROM {target_cls._table_name_} "
-                    f"WHERE {target_pk_col} IN ({all_inline})",
-                    all_target_pks,
-                )
-                target_qs = self._db.aselect(target_cls)
-                target_by_pk: dict[Any, Any] = {}
-                for trow in target_rows:
-                    tobj = target_qs._map_row(trow)
-                    tpk = getattr(tobj, target_pk_field)
-                    target_by_pk[tpk] = tobj
-
-                for obj in results:
-                    opk = _get_pk_val(obj)
-                    related_objs = [
-                        target_by_pk[tpk]
-                        for tpk in target_pks_for.get(opk, [])
-                        if tpk in target_by_pk
-                    ]
-                    col: RelatedCollection[Any] = RelatedCollection(obj, ri, self._db)  # type: ignore[arg-type]
-                    col._cache = related_objs
-                    vars(obj)[f"_{rel_name}_col"] = col
+        plan = prefetch_plan(self._db, self._entity_class, self._prefetches, results)
+        answer: Any = None  # a generator is started by sending None
+        while True:
+            try:
+                target, query = plan.send(answer)
+            except StopIteration:
+                return
+            if target is None:
+                assert self._db._builder is not None
+                answer = await self._db._execute(*self._db._builder.render(query))
             else:
-                # O2M — find back-ref FK column on target
-                back_ref = next(
-                    (
-                        r
-                        for r in target_cls._relations_.values()
-                        if r.spec.kind == RelationKind.SINGLE
-                        and _matches_entity(r.spec.target, entity_cls)
-                    ),
-                    None,
-                )
-                if back_ref is None:
-                    continue
-                fk_col = f"{back_ref.name}_id"
-                inline = ", ".join(ph for _ in owner_pks)
-                target_rows = await self._db._execute(
-                    f"SELECT * FROM {target_cls._table_name_} WHERE {fk_col} IN ({inline})",
-                    owner_pks,
-                )
-                target_qs = self._db.aselect(target_cls)
-                grouped: dict[Any, list[Any]] = {pk: [] for pk in owner_pks}
-                for trow in target_rows:
-                    tobj = target_qs._map_row(trow)
-                    fk_val = vars(tobj).get(f"_{back_ref.name}_id")
-                    if fk_val in grouped:  # pragma: no branch
-                        grouped[fk_val].append(tobj)
-
-                for obj in results:
-                    opk = _get_pk_val(obj)
-                    col2: RelatedCollection[Any] = RelatedCollection(obj, ri, self._db)  # type: ignore[arg-type]
-                    col2._cache = grouped.get(opk, [])
-                    vars(obj)[f"_{rel_name}_col"] = col2
+                answer = await self._db.aselect(target).filter(query).fetch_all()
 
     async def raw(self, sql: str, params: list[Any] | None = None) -> list[ET]:
         """Execute *sql* and map each result row to an entity instance.
@@ -1978,27 +1777,9 @@ class AsyncQuerySet[ET: Entity]:
             for ri in entity_cls._relations_.values():
                 if ri.spec.kind == RelationKind.SINGLE:
                     fk_val = vars(obj).get(f"_{ri.name}_id")
-                    if isinstance(fk_val, tuple):
-                        from nextorm.entity import (
-                            _derive_composite_fk_cols,  # noqa: PLC0415
-                        )
-
-                        fk_col_names = ri.spec.columns or _derive_composite_fk_cols(
-                            ri.name, ri.spec.target
-                        )
-                        _fk_tuple3 = cast("tuple[Any, ...]", fk_val)  # type: ignore[redundant-cast]
-                        for col_name, val in zip(fk_col_names, _fk_tuple3, strict=False):
-                            if col_name in table_col_names:  # pragma: no branch
-                                dbvals[col_name] = val
-                    else:
-                        fk_col = (
-                            (ri.spec.columns[0] if ri.spec.columns else None)
-                            or ri.spec.column
-                            or f"{ri.name}_id"
-                        )
-                        if fk_col not in table_col_names:
-                            continue
-                        dbvals[fk_col] = fk_val
+                    for column, value in fk_values(ri, fk_val):
+                        if column in table_col_names:
+                            dbvals[column] = value
             vars(obj)["_dbvals_"] = dbvals
             vars(obj)["_read_cols_"] = set()
         return obj

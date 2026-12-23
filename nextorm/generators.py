@@ -46,12 +46,22 @@ import sys
 import types  # noqa: TC003
 from typing import TYPE_CHECKING, Any, cast
 
-from nextorm.entity import Entity
+from nextorm._relations import (
+    back_set,
+    back_single,
+    columns_ref,
+    fk_columns,
+    join_on,
+    join_table,
+    match,
+    pk_columns,
+)
+from nextorm.entity import Entity, _resolve_entity_target
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
-    from nextorm.entity import EntityMeta
+    from nextorm.entity import RelationInfo
     from nextorm.query import QuerySet
     from nextorm.sql.nodes import SqlNode
 
@@ -155,6 +165,21 @@ class _StackItem:
         self.value = value
 
 
+def _relation_ref(ri: RelationInfo, table: str) -> SqlNode:
+    """Return the foreign key of the to-one relation *ri* on *table*."""
+    target = _resolve_entity_target(ri.spec.target)
+    if target is None:
+        return columns_ref((ri.spec.column or f"{ri.name}_id",), table)
+    return columns_ref(fk_columns(ri, target), table)
+
+
+def _exists(table: str, where: SqlNode) -> SqlNode:
+    """Return ``EXISTS (SELECT 1 FROM table WHERE where)``."""
+    from nextorm.sql.nodes import Literal, Select, UnaryOp  # noqa: PLC0415
+
+    return UnaryOp("EXISTS", Select(columns=(Literal(1),), from_table=table, where=where))
+
+
 def _decompile_condition(
     code: types.CodeType,
     free_vars: dict[str, Any],
@@ -234,9 +259,7 @@ def _decompile_condition(
                     col = _fields[attr_name].spec.column or attr_name
                     return ColumnRef(col, entity_cls._table_name_)
                 if attr_name in _relations:
-                    _ri = _relations[attr_name]
-                    col = _ri.spec.column or f"{attr_name}_id"
-                    return ColumnRef(col, entity_cls._table_name_)
+                    return _relation_ref(_relations[attr_name], entity_cls._table_name_)
             return ColumnRef(attr_name)
         if item.kind == "rel_chain":
             # N-level attribute access: p.rel1.rel2....field
@@ -272,7 +295,6 @@ def _decompile_condition(
                 pk_fields = target_cls._pk_fields_
                 if not pk_fields:  # pragma: no cover
                     raise DecompileError(f"Target entity {target_cls.__name__!r} has no primary key.")
-                is_composite_target = len(pk_fields) > 1
 
                 # Detect non-owning Single (FK is on target, not current).
                 # This happens with reverse O2O relations where the other side has
@@ -292,76 +314,22 @@ def _decompile_condition(
                             break
 
                 if is_non_owning:
-                    # FK is on target table.  Find the reverse relation column.
-                    rev_fk_col: str | None = None
-                    for rev_ri in target_cls._relations_.values():
-                        if rev_ri.spec.kind == RelationKind.SINGLE and _matches_entity(
-                            rev_ri.spec.target, current_entity
-                        ):
-                            rev_fk_col = rev_ri.spec.column or f"{rev_ri.name}_id"
-                            break
-                    if rev_fk_col is None:
-                        rev_fk_col = f"{current_entity.__name__.lower()}_id"
-                    # Also get the PK of current_entity for the join condition
-                    cur_pk_fields = current_entity._pk_fields_
-                    cur_pk_attr = cur_pk_fields[0] if cur_pk_fields else "id"
-                    if cur_pk_attr in current_entity._fields_:
-                        cur_pk_col = current_entity._fields_[cur_pk_attr].spec.column or cur_pk_attr
-                    else:
-                        cur_pk_col = f"{cur_pk_attr}_id"
-                    join_cond = BinOp(
-                        ColumnRef(rev_fk_col, target_table),
-                        "=",
-                        ColumnRef(cur_pk_col, current_table),
+                    # FK is on target table.  Find the reverse relation.
+                    back_ri = back_single(current_entity, ri, target_cls)
+                    rev_columns = (
+                        fk_columns(back_ri, current_entity)
+                        if back_ri is not None
+                        else (f"{current_entity.__name__.lower()}_id",)
                     )
-                elif is_composite_target:
-                    # Composite PK target — build multi-column JOIN condition.
-                    from nextorm.entity import (
-                        _derive_composite_fk_cols,  # noqa: PLC0415
+                    join_cond = join_on(
+                        rev_columns, target_table, pk_columns(current_entity), current_table
                     )
-
-                    if ri.spec.columns:
-                        fk_col_names = list(ri.spec.columns)
-                    else:
-                        fk_col_names = _derive_composite_fk_cols(rel_name, target_cls)
-                    # Derive the target PK column names
-                    target_pk_cols: list[str] = []
-                    for pk_f in pk_fields:
-                        if pk_f in target_cls._fields_:
-                            target_pk_cols.append(target_cls._fields_[pk_f].spec.column or pk_f)
-                        else:
-                            trel = target_cls._relations_.get(pk_f)
-                            target_pk_cols.append(
-                                (trel.spec.column if trel else None) or f"{pk_f}_id"
-                            )
-                    # Build AND of individual column equalities
-                    join_cond = BinOp(
-                        ColumnRef(fk_col_names[0], current_table),
-                        "=",
-                        ColumnRef(target_pk_cols[0], target_table),
-                    )
-                    for fk_c, pk_c in zip(fk_col_names[1:], target_pk_cols[1:], strict=False):
-                        join_cond = BinOp(
-                            join_cond,
-                            "AND",
-                            BinOp(
-                                ColumnRef(fk_c, current_table),
-                                "=",
-                                ColumnRef(pk_c, target_table),
-                            ),
-                        )
                 else:
-                    fk_col = ri.spec.column or f"{rel_name}_id"
-                    pk_attr = pk_fields[0]  # pyright: ignore[reportGeneralTypeIssues]
-                    if pk_attr in target_cls._fields_:
-                        pk_col = target_cls._fields_[pk_attr].spec.column or pk_attr
-                    else:
-                        rel_pk = target_cls._relations_.get(pk_attr)
-                        pk_col = (rel_pk.spec.column if rel_pk else None) or f"{pk_attr}_id"
-                    join_cond = BinOp(
-                        ColumnRef(fk_col, current_table),
-                        "=",
-                        ColumnRef(pk_col, target_table),
+                    join_cond = join_on(
+                        fk_columns(ri, target_cls),
+                        current_table,
+                        pk_columns(target_cls),
+                        target_table,
                     )
                 # Dedup: only add the join once per (source_table, target_table) pair.
                 join_key = (current_table, target_table)
@@ -381,7 +349,7 @@ def _decompile_condition(
                 col = current_entity._fields_[field_name].spec.column or field_name
             elif field_name in current_entity._relations_:
                 ri2 = current_entity._relations_[field_name]
-                col = ri2.spec.column or f"{field_name}_id"
+                return _relation_ref(ri2, current_table)
             else:
                 col = field_name
             return ColumnRef(col, current_table)
@@ -626,11 +594,10 @@ def _decompile_condition(
             # e.g. `tag in s.tag_list` where tag_list is a M2M Set[ShopTag]
             if sql_op == "IN" and right.kind == "attr" and entity_cls is not None:
                 attr_name = right.value
-                owner_cls = cast("EntityMeta", entity_cls)
+                owner_cls = entity_cls
                 rel = owner_cls._relations_.get(attr_name)
                 if rel is not None:
                     from nextorm.entity import (  # noqa: PLC0415
-                        _matches_entity,
                         _resolve_entity_target,
                     )
                     from nextorm.fields import RelationKind  # noqa: PLC0415
@@ -641,26 +608,8 @@ def _decompile_condition(
                         if target_cls is not None:
                             target_table = target_cls._table_name_
 
-                            # Determine if M2M (target also has Set back at owner)
-                            is_m2m = any(
-                                r.spec.kind == RelationKind.SET
-                                and _matches_entity(r.spec.target, owner_cls)
-                                for r in target_cls._relations_.values()
-                            )
-
-                            if is_m2m:
-                                join_table = rel.spec.table or "_".join(
-                                    sorted([owner_table, target_table])
-                                )
-                                owner_pk_fields = owner_cls._pk_fields_
-                                owner_pk_col = (
-                                    owner_cls._fields_[owner_pk_fields[0]].spec.column
-                                    or owner_pk_fields[0]
-                                    if owner_pk_fields and owner_pk_fields[0] in owner_cls._fields_
-                                    else "id"
-                                )
-                                jt_owner_col = f"{owner_table}_id"
-                                jt_target_col = f"{target_table}_id"
+                            if back_set(owner_cls, rel, target_cls) is not None:
+                                layout = join_table(owner_cls, rel, target_cls)
                                 # Get the target entity's PK value from left
                                 val = left.value
                                 if isinstance(val, Entity):
@@ -669,17 +618,19 @@ def _decompile_condition(
                                     )
 
                                     val = _get_pk_val(val)
-                                exists_sql = (
-                                    f"SELECT 1 FROM {join_table} WHERE "
-                                    f"{join_table}.{jt_owner_col} = {owner_table}.{owner_pk_col} AND "
-                                    f"{join_table}.{jt_target_col} = ?"
+                                correlated = join_on(
+                                    layout.owner_columns,
+                                    layout.name,
+                                    pk_columns(owner_cls),
+                                    owner_table,
                                 )
-                                from nextorm.sql.nodes import (
-                                    ExistsNode,  # noqa: PLC0415
+                                wanted = match(layout.target_columns, val, layout.name)
+                                stack.append(
+                                    _StackItem(
+                                        "node",
+                                        _exists(layout.name, BinOp(correlated, "AND", wanted)),
+                                    )
                                 )
-
-                                exists_node = ExistsNode(sql=exists_sql, params=(val,))
-                                stack.append(_StackItem("node", exists_node))
                                 i += 1
                                 continue
 
@@ -689,7 +640,7 @@ def _decompile_condition(
                 chain = list(right.value)
                 rel_name = chain[-2]
                 field_name = chain[-1]
-                owner_cls = cast("EntityMeta", entity_cls)
+                owner_cls = entity_cls
                 rel = owner_cls._relations_.get(rel_name)
                 if rel is not None:
                     from nextorm.entity import _resolve_entity_target  # noqa: PLC0415
@@ -700,49 +651,23 @@ def _decompile_condition(
                         owner_table = owner_cls._table_name_
                         if target_cls is not None:
                             target_table = target_cls._table_name_
-                            owner_pk_fields = owner_cls._pk_fields_
-                            owner_pk_col = (
-                                owner_cls._fields_[owner_pk_fields[0]].spec.column
-                                or owner_pk_fields[0]
-                                if owner_pk_fields and owner_pk_fields[0] in owner_cls._fields_
-                                else "id"
-                            )
-                            # Find back-ref FK col on target
-                            from nextorm.entity import _matches_entity  # noqa: PLC0415
-
-                            back_ref = next(
-                                (
-                                    r
-                                    for r in target_cls._relations_.values()
-                                    if r.spec.kind == RelationKind.SINGLE
-                                    and _matches_entity(r.spec.target, owner_cls)
-                                ),
-                                None,
-                            )
-                            fk_col = (
-                                (back_ref.spec.column or f"{back_ref.name}_id")
-                                if back_ref
-                                else f"{rel_name}_id"
-                            )
+                            # Find the back-ref FK column(s) on target
+                            back_ref = back_single(owner_cls, rel, target_cls)
+                            fk = fk_columns(back_ref, owner_cls) if back_ref else (f"{rel_name}_id",)
                             # Get field column
                             target_fi = target_cls._fields_.get(field_name)
                             field_col = (
                                 (target_fi.spec.column or field_name) if target_fi else field_name
                             )
                             val = left.value if left.kind == "name" else None
-                            from nextorm.fields import _serialize_value  # noqa: PLC0415
-
-                            if val is not None:
-                                val = _serialize_value(val)
-                            exists_sql = (
-                                f"SELECT 1 FROM {target_table} WHERE "
-                                f"{target_table}.{fk_col} = {owner_table}.{owner_pk_col} AND "
-                                f"{target_table}.{field_col} = ?"
+                            correlated = join_on(fk, target_table, pk_columns(owner_cls), owner_table)
+                            wanted = BinOp(ColumnRef(field_col, target_table), "=", Param(value=val))
+                            stack.append(
+                                _StackItem(
+                                    "node",
+                                    _exists(target_table, BinOp(correlated, "AND", wanted)),
+                                )
                             )
-                            from nextorm.sql.nodes import ExistsNode  # noqa: PLC0415
-
-                            exists_node = ExistsNode(sql=exists_sql, params=(val,))
-                            stack.append(_StackItem("node", exists_node))
                             i += 1
                             continue
 
