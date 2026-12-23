@@ -88,6 +88,10 @@ class DDLRenderer(ABC):
         """Render a statement dropping a foreign key, if table and key exist."""
         raise NotImplementedError
 
+    def _create_table_index(self, table: Table, index: Index) -> str:
+        """Render *index* for the newly created *table*."""
+        return self.create_index(table.name, index)
+
     def create_tables(self, tables: list[Table]) -> list[str]:
         """Render the statements creating *tables*, referenced tables first.
 
@@ -95,15 +99,16 @@ class DDLRenderer(ABC):
         exist, unless the dialect accepts them inline.
         """
         ordered, cyclic = sort_tables(tables)
+        indexes = [self._create_table_index(t, index) for t in ordered for index in t.indexes]
         if self._allows_forward_references:
-            return [self.create_table(table) for table in ordered]
+            return [*(self.create_table(table) for table in ordered), *indexes]
         statements: list[str] = []
         for table in ordered:
             deferred = [fk for name, fk in cyclic if name == table.name]
             inline = [fk for fk in table.foreign_keys if fk not in deferred]
             statements.append(self.create_table(dataclasses.replace(table, foreign_keys=inline)))
         statements.extend(self.add_foreign_key(name, fk) for name, fk in cyclic)
-        return statements
+        return [*statements, *indexes]
 
     def drop_tables(self, tables: list[Table]) -> list[str]:
         """Render the statements dropping *tables*, referencing tables first."""
@@ -514,7 +519,26 @@ class MariaDBRenderer(DDLRenderer):
             parts.append(f"DEFAULT {column.sql_default}")
         return " ".join(parts)
 
+    def _bounded_keys(self, table: Table) -> Table:
+        """Give string key columns without a length one: TEXT cannot be a key."""
+        keys = {c.name for c in table.columns if c.primary_key}
+        keys.update(name for fk in table.foreign_keys for name in fk.columns)
+        return dataclasses.replace(
+            table,
+            columns=[
+                dataclasses.replace(c, max_len=255)
+                if c.name in keys and self.sql_type(c) == "TEXT"
+                else c
+                for c in table.columns
+            ],
+        )
+
+    def create_tables(self, tables: list[Table]) -> list[str]:
+        # Bound the columns first: create_tables() may take foreign keys away
+        return super().create_tables([self._bounded_keys(t) for t in tables])
+
     def create_table(self, table: Table) -> str:
+        table = self._bounded_keys(table)
         pk_cols = [c for c in table.columns if c.primary_key]
         use_table_pk = len(pk_cols) >= 2
         defs: list[str] = [self._column_def(c, table_pk=use_table_pk) for c in table.columns]
@@ -550,7 +574,21 @@ class MariaDBRenderer(DDLRenderer):
         unique = "UNIQUE " if index.unique else ""
         tbl_name = self._quote_identifier(table_name)
         cols = ", ".join(self._quote_identifier(col) for col in index.columns)
-        return f"CREATE {unique}INDEX {index.name} ON {tbl_name} ({cols})"
+        return f"CREATE {unique}INDEX IF NOT EXISTS {index.name} ON {tbl_name} ({cols})"
+
+    def _create_table_index(self, table: Table, index: Index) -> str:
+        # A non-unique index over several columns needs a prefix length for
+        # TEXT and BLOB.  Unique ones must not have it: that would only compare
+        # the prefix.
+        if index.unique or len(index.columns) == 1:
+            return self.create_index(table.name, index)
+        columns: list[str] = []
+        for name in index.columns:
+            column = table.get_column(name)
+            long = column is not None and self.sql_type(column).endswith(("TEXT", "BLOB"))
+            columns.append(self._quote_identifier(name) + ("(191)" if long else ""))
+        tbl_name = self._quote_identifier(table.name)
+        return f"CREATE INDEX IF NOT EXISTS {index.name} ON {tbl_name} ({', '.join(columns)})"
 
     def drop_index(self, index_name: str) -> str:
         # MariaDB DROP INDEX requires the table name — callers must use render(DropIndex(...))

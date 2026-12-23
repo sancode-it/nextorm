@@ -62,6 +62,8 @@ def _collect_dbs(cache: SessionCache | None) -> list[Any]:
         if db is not None and id(db) not in seen:
             seen.add(id(db))
             dbs.append(db)
+    # Raw SQL and bulk statements leave no entity behind
+    dbs.extend(db for key, db in cache._databases.items() if key not in seen)
     return dbs
 
 
@@ -88,6 +90,8 @@ class SessionCache:
         self._dirty: set[Entity] = set()
         self._to_save: list[Entity] = []
         self._modified_collections: dict[tuple[Entity, str], dict[str, list[Entity]]] = {}
+        #: Databases that executed a statement in this session, by ``id()``.
+        self._databases: dict[int, Any] = {}
         #: Set by :class:`DBSessionManager` when ``serializable=True`` was requested.
         self.serializable: bool = False
         #: Set by :class:`DBSessionManager` when ``immediate=True`` was requested.
@@ -125,6 +129,10 @@ class SessionCache:
         self._dirty.clear()
         self._to_save.clear()
         self._modified_collections.clear()
+
+    def add_database(self, db: Any) -> None:
+        """Make the session commit or roll back *db* when it ends."""
+        self._databases[id(db)] = db
 
     # ------------------------------------------------------------------
     # Dirty tracking

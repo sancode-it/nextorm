@@ -6,6 +6,20 @@ Changelog
 
 **Fixes:**
 
+- ``db.execute()`` and bulk statements inside a ``db_session`` are now committed
+  (or rolled back) even when the session holds no entity of that database.
+  Before, they were silently lost.
+- Outside a ``db_session`` every statement is its own transaction, including
+  reads. ``Database`` on MariaDB now sees rows that other connections add, and a
+  failed statement no longer leaves a PostgreSQL connection unusable.
+- ``create_tables()`` and ``generate_mapping(create_tables=True)`` now create the
+  indexes and unique constraints declared with ``composite_key()``,
+  ``composite_index()`` and ``index=True``. Creating them on an existing table
+  fails if it already holds duplicates.
+- On PostgreSQL, inserting an explicit id advances the id sequence, so that the
+  next automatic id does not collide with it.
+- On MariaDB, string keys without ``max_len`` are created as ``VARCHAR(255)``,
+  as a ``TEXT`` column cannot be a primary or foreign key.
 - On PostgreSQL, auto-generated primary keys are now read back after an insert
   (with ``RETURNING``), by ``Database`` and ``AsyncDatabase``. Before, the id
   stayed ``None``, so linking to the new object failed or inserted it again.

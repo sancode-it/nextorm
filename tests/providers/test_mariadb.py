@@ -425,7 +425,7 @@ def test_sync_introspect_index() -> None:
             [
                 "CREATE TABLE IF NOT EXISTS my_idx "
                 "(id INT AUTO_INCREMENT PRIMARY KEY, val INT NOT NULL)",
-                "CREATE INDEX idx_my_idx__val ON my_idx (val)",
+                "CREATE INDEX IF NOT EXISTS idx_my_idx__val ON my_idx (val)",
             ],
         )
         conn.commit()
@@ -941,14 +941,14 @@ def test_mysql_renderer_create_index() -> None:
     r = MariaDBRenderer()
     idx = Index(name="idx_post__title", columns=["title"])
     sql = r.create_index("post", idx)
-    assert sql == "CREATE INDEX idx_post__title ON `post` (`title`)"
+    assert sql == "CREATE INDEX IF NOT EXISTS idx_post__title ON `post` (`title`)"
 
 
 def test_mysql_renderer_create_unique_index() -> None:
     r = MariaDBRenderer()
     idx = Index(name="unq_post__slug", columns=["slug"], unique=True)
     sql = r.create_index("post", idx)
-    assert sql == "CREATE UNIQUE INDEX unq_post__slug ON `post` (`slug`)"
+    assert sql == "CREATE UNIQUE INDEX IF NOT EXISTS unq_post__slug ON `post` (`slug`)"
 
 
 def test_mysql_renderer_drop_index_via_render() -> None:

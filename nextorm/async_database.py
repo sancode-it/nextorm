@@ -32,6 +32,7 @@ from typing import IO, TYPE_CHECKING, Any, cast, overload
 
 from nextorm.database import (
     _DDL_RENDERERS,
+    _advance_sequence,
     _build_pk_where,
     _database_registry,
     _get_pk_val,
@@ -86,9 +87,27 @@ from nextorm.sql.nodes import (
 __all__ = ["AsyncDatabase", "AsyncQuerySet"]
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncGenerator, Callable
 
     from nextorm.expr import ColumnExpr as _ColumnExprT
+
+
+@contextlib.asynccontextmanager
+async def _astatement_scope(db: Any, conn: Any) -> AsyncGenerator[None]:
+    """Async variant of :func:`nextorm.database._statement_scope`."""
+    from nextorm.session import _get_session_stack  # noqa: PLC0415
+
+    cache = _get_session_stack().current
+    if cache is not None:
+        cache.add_database(db)
+        yield
+        return
+    try:
+        yield
+    except Exception:
+        await conn.rollback()
+        raise
+    await conn.commit()
 
 
 class AsyncDatabase:
@@ -849,8 +868,9 @@ class AsyncDatabase:
         conn = self._ensure_connection()
         cur = await conn.cursor()
         t0 = time.perf_counter()
-        await cur.execute(sql, params)
-        rows = list(await cur.fetchall())
+        async with _astatement_scope(self, conn):
+            await cur.execute(sql, params)
+            rows = list(await cur.fetchall())
         self._record_stat(sql, time.perf_counter() - t0)
         return rows
 
@@ -864,8 +884,9 @@ class AsyncDatabase:
         conn = self._ensure_connection()
         cur = await conn.cursor()
         t0 = time.perf_counter()
-        await cur.execute(sql, params)
-        rows = list(await cur.fetchall())
+        async with _astatement_scope(self, conn):
+            await cur.execute(sql, params)
+            rows = list(await cur.fetchall())
         self._record_stat(sql, time.perf_counter() - t0)
         col_names = [d[0] for d in cur.description] if cur.description else []
         return rows, col_names
@@ -875,43 +896,47 @@ class AsyncDatabase:
         _print_sql(sql, params)
         _record_async_capture(sql, params)
         conn = self._ensure_connection()
-        cur = await conn.cursor()
-        t0 = time.perf_counter()
-        await cur.execute(sql, params)
-        count = cur.rowcount
-        from nextorm.session import _get_session_stack  # noqa: PLC0415
-
-        if _get_session_stack().current is None:
-            await conn.commit()
-        self._record_stat(sql, time.perf_counter() - t0)
-        return count
+        async with _astatement_scope(self, conn):
+            cur = await conn.cursor()
+            t0 = time.perf_counter()
+            await cur.execute(sql, params)
+            count = cur.rowcount
+            self._record_stat(sql, time.perf_counter() - t0)
+            return count
 
     async def _execute_insert(
-        self, sql: str, params: list[Any], *, returning: bool = False
+        self,
+        sql: str,
+        params: list[Any],
+        *,
+        returning: bool = False,
+        sequence: tuple[str, str, int] | None = None,
     ) -> int | None:
         """Execute an INSERT and return the auto-generated row-id.
 
         With *returning*, the id is read from the row that the statement's
         ``RETURNING`` clause produces instead of from ``cursor.lastrowid``.
+        *sequence* is ``(table, column, value)`` for an explicitly given id: the
+        column's PostgreSQL sequence is advanced to *value* in the same
+        transaction.
         """
         self._last_sql = sql
         _print_sql(sql, params)
         _record_async_capture(sql, params)
         conn = self._ensure_connection()
-        cur = await conn.cursor()
-        t0 = time.perf_counter()
-        await cur.execute(sql, params)
-        if returning:
-            row = await cur.fetchone()
-            rowid = None if row is None else row[0]
-        else:
-            rowid = cur.lastrowid
-        from nextorm.session import _get_session_stack  # noqa: PLC0415
-
-        if _get_session_stack().current is None:
-            await conn.commit()
-        self._record_stat(sql, time.perf_counter() - t0)
-        return rowid
+        async with _astatement_scope(self, conn):
+            cur = await conn.cursor()
+            t0 = time.perf_counter()
+            await cur.execute(sql, params)
+            if returning:
+                row = await cur.fetchone()
+                rowid = None if row is None else row[0]
+            else:
+                rowid = cur.lastrowid
+            if sequence is not None:
+                await cur.execute(*_advance_sequence(self._builder, *sequence))
+            self._record_stat(sql, time.perf_counter() - t0)
+            return rowid
 
     @property
     def last_sql(self) -> str:
@@ -1037,10 +1062,17 @@ class AsyncDatabase:
         assert self._builder is not None
         # psycopg has no cursor.lastrowid: PostgreSQL must RETURN a generated key
         returning: str | None = None
+        # An explicit id bypasses the PostgreSQL sequence, which must catch up
+        sequence: tuple[str, str, int] | None = None
         if self._provider == "postgres" and single_pk_field is not None:
             pk_info = entity_cls._fields_.get(single_pk_field)
-            if pk_info is not None and pk_info.spec.auto and getattr(entity, pk_info.name) is None:
-                returning = pk_info.spec.column or pk_info.name
+            if pk_info is not None and pk_info.spec.auto:
+                pk_column = pk_info.spec.column or pk_info.name
+                given = getattr(entity, pk_info.name)
+                if given is None:
+                    returning = pk_column
+                else:
+                    sequence = (table.name, pk_column, given) if isinstance(given, int) else None
         if cols_and_vals:
             stmt = Insert(
                 table=table.name,
@@ -1063,7 +1095,9 @@ class AsyncDatabase:
                 sql, params = f"INSERT INTO {table_name} DEFAULT VALUES", []
                 if returning:  # pragma: no branch
                     sql += f" RETURNING {self._builder._quote_identifier(returning)}"
-        rowid = await self._execute_insert(sql, params, returning=returning is not None)
+        rowid = await self._execute_insert(
+            sql, params, returning=returning is not None, sequence=sequence
+        )
         # Write the auto-generated PK back only for DB-side auto-increment PKs.
         # UUID / ULID PKs (spec.uuid_auto set, spec.auto=False) are already written
         # above before the INSERT — do not overwrite them with lastrowid.

@@ -66,6 +66,8 @@ from nextorm.sql.nodes import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from nextorm.query import QuerySet
 
 __all__ = ["Database"]
@@ -113,6 +115,48 @@ def _pk_val_for(entity: Entity, field_name: str) -> Any:
     if field_name in entity_cls._fields_:
         return getattr(entity, field_name)
     return entity.__dict__.get(f"_{field_name}_id")
+
+
+@contextlib.contextmanager
+def _statement_scope(db: Any, conn: Any) -> Generator[None]:
+    """Run a statement on *conn* within the right transaction.
+
+    Inside a ``db_session`` the session commits or rolls back *db* when it
+    ends.  Outside one, the statement is its own transaction.  Ending it also
+    after a read lets MariaDB see later changes, and after a failure keeps
+    PostgreSQL from rejecting everything that follows.
+    """
+    from nextorm.session import _get_session_stack  # noqa: PLC0415
+
+    cache = _get_session_stack().current
+    if cache is not None:
+        cache.add_database(db)
+        yield
+        return
+    try:
+        yield
+    except Exception:
+        conn.rollback()
+        raise
+    conn.commit()
+
+
+def _advance_sequence(
+    builder: SQLBuilder | None, table: str, column: str, value: int
+) -> tuple[str, list[Any]]:
+    """Return the statement moving a PostgreSQL id sequence up to *value*.
+
+    The sequence never moves backwards.  Nothing happens when the column has no
+    sequence or the role may not update it.
+    """
+    assert builder is not None
+    sql = (
+        "SELECT setval(s.seq, %s) FROM"
+        " (SELECT pg_get_serial_sequence(%s, %s)::regclass AS seq) AS s"
+        " WHERE %s > COALESCE(pg_sequence_last_value(s.seq), 0)"
+        " AND has_sequence_privilege(s.seq, 'UPDATE')"
+    )
+    return sql, [value, builder._quote_identifier(table), column, value]
 
 
 def _get_pk_val(entity: Entity) -> Any:
@@ -1105,12 +1149,13 @@ class Database:
         _print_sql(sql, params)
         conn = self._ensure_connection()
         try:
-            cur = conn.cursor()
-            t0 = time.perf_counter()
-            cur.execute(sql, params)
-            rows = list(cur.fetchall())
-            self._record_stat(sql, time.perf_counter() - t0)
-            return rows
+            with _statement_scope(self, conn):
+                cur = conn.cursor()
+                t0 = time.perf_counter()
+                cur.execute(sql, params)
+                rows = list(cur.fetchall())
+                self._record_stat(sql, time.perf_counter() - t0)
+                return rows
         finally:
             self._release_connection(conn)
 
@@ -1138,46 +1183,49 @@ class Database:
         _print_sql(sql, params)
         conn = self._ensure_connection()
         try:
-            cur = conn.cursor()
-            t0 = time.perf_counter()
-            cur.execute(sql, params)
-            count = cur.rowcount
-            # Auto-commit only outside a db_session; inside a session the commit
-            # happens at session end (PonyORM semantics).
-            from nextorm.session import _get_session_stack  # noqa: PLC0415
-
-            if _get_session_stack().current is None:
-                conn.commit()
-            self._record_stat(sql, time.perf_counter() - t0)
-            return count
+            with _statement_scope(self, conn):
+                cur = conn.cursor()
+                t0 = time.perf_counter()
+                cur.execute(sql, params)
+                count = cur.rowcount
+                self._record_stat(sql, time.perf_counter() - t0)
+                return count
         finally:
             self._release_connection(conn)
 
-    def _execute_insert(self, sql: str, params: list[Any], *, returning: bool = False) -> int | None:
+    def _execute_insert(
+        self,
+        sql: str,
+        params: list[Any],
+        *,
+        returning: bool = False,
+        sequence: tuple[str, str, int] | None = None,
+    ) -> int | None:
         """Execute an INSERT and return the auto-generated row-id.
 
         With *returning*, the id is read from the row that the statement's
         ``RETURNING`` clause produces instead of from ``cursor.lastrowid``.
+        *sequence* is ``(table, column, value)`` for an explicitly given id: the
+        column's PostgreSQL sequence is advanced to *value* in the same
+        transaction.
         """
         self._last_sql = sql
         _print_sql(sql, params)
         conn = self._ensure_connection()
         try:
-            cur = conn.cursor()
-            t0 = time.perf_counter()
-            cur.execute(sql, params)
-            if returning:
-                row = cur.fetchone()
-                rowid = None if row is None else row[0]
-            else:
-                rowid = cur.lastrowid
-            # Auto-commit only outside a db_session.
-            from nextorm.session import _get_session_stack  # noqa: PLC0415
-
-            if _get_session_stack().current is None:
-                conn.commit()
-            self._record_stat(sql, time.perf_counter() - t0)
-            return rowid
+            with _statement_scope(self, conn):
+                cur = conn.cursor()
+                t0 = time.perf_counter()
+                cur.execute(sql, params)
+                if returning:
+                    row = cur.fetchone()
+                    rowid = None if row is None else row[0]
+                else:
+                    rowid = cur.lastrowid
+                if sequence is not None:
+                    cur.execute(*_advance_sequence(self._builder, *sequence))
+                self._record_stat(sql, time.perf_counter() - t0)
+                return rowid
         finally:
             self._release_connection(conn)
 
@@ -1335,10 +1383,17 @@ class Database:
         assert self._builder is not None
         # psycopg has no cursor.lastrowid: PostgreSQL must RETURN a generated key
         returning: str | None = None
+        # An explicit id bypasses the PostgreSQL sequence, which must catch up
+        sequence: tuple[str, str, int] | None = None
         if self._provider == "postgres" and single_pk_field is not None:
             pk_info = entity_cls._fields_.get(single_pk_field)
-            if pk_info is not None and pk_info.spec.auto and getattr(entity, pk_info.name) is None:
-                returning = pk_info.spec.column or pk_info.name
+            if pk_info is not None and pk_info.spec.auto:
+                pk_column = pk_info.spec.column or pk_info.name
+                given = getattr(entity, pk_info.name)
+                if given is None:
+                    returning = pk_column
+                else:
+                    sequence = (table.name, pk_column, given) if isinstance(given, int) else None
         if cols_and_vals:
             stmt = Insert(
                 table=table.name,
@@ -1361,7 +1416,7 @@ class Database:
                 sql, params = f"INSERT INTO {table_name} DEFAULT VALUES", []
                 if returning:  # pragma: no branch
                     sql += f" RETURNING {self._builder._quote_identifier(returning)}"
-        rowid = self._execute_insert(sql, params, returning=returning is not None)
+        rowid = self._execute_insert(sql, params, returning=returning is not None, sequence=sequence)
         # Write the auto-generated PK back only for DB-side auto-increment PKs.
         # UUID / ULID PKs (spec.uuid_auto set, spec.auto=False) are already written
         # above before the INSERT — do not overwrite them with lastrowid.

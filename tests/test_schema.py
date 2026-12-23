@@ -1270,12 +1270,15 @@ class TestMariaDBRendererStatements:
 
     def test_create_index(self) -> None:
         idx = Index("idx_post__title", ["title"])
-        assert self.r.create_index("post", idx) == "CREATE INDEX idx_post__title ON `post` (`title`)"
+        assert (
+            self.r.create_index("post", idx)
+            == "CREATE INDEX IF NOT EXISTS idx_post__title ON `post` (`title`)"
+        )
 
     def test_create_unique_index(self) -> None:
         idx = Index("unq_post__slug", ["slug"], unique=True)
         sql = self.r.create_index("post", idx)
-        assert sql == "CREATE UNIQUE INDEX unq_post__slug ON `post` (`slug`)"
+        assert sql == "CREATE UNIQUE INDEX IF NOT EXISTS unq_post__slug ON `post` (`slug`)"
 
     def test_render_drop_index_includes_table(self) -> None:
         op: SchemaOp = DropIndex(table_name="post", index_name="idx_post__title")

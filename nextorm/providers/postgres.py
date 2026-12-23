@@ -167,8 +167,12 @@ class PostgresSyncProvider(SyncProvider):
             return
         assert isinstance(connection, PostgresSyncConnection)
         cur = connection._conn.cursor()
-        for stmt in statements:
-            cur.execute(stmt.rstrip(";"))  # pyright: ignore[reportCallIssue, reportArgumentType]
+        try:
+            for stmt in statements:
+                cur.execute(stmt.rstrip(";"))  # pyright: ignore[reportCallIssue, reportArgumentType]
+        except Exception:
+            connection.rollback()
+            raise
         cur.close()
         connection.commit()
 
@@ -335,8 +339,12 @@ class PostgresAsyncProvider(AsyncProvider):
         if not statements:
             return
         assert isinstance(connection, PostgresAsyncConnection)
-        for stmt in statements:
-            await connection._conn.execute(stmt.rstrip(";"))  # pyright: ignore[reportCallIssue, reportArgumentType]
+        try:
+            for stmt in statements:
+                await connection._conn.execute(stmt.rstrip(";"))  # pyright: ignore[reportCallIssue, reportArgumentType]
+        except Exception:
+            await connection.rollback()
+            raise
         await connection.commit()
 
 
