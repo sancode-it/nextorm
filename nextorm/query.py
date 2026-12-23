@@ -1015,10 +1015,15 @@ class QuerySet[ET: Entity]:
         table = self._table.name
         where_clause = where_parts[0] if where_parts else ""  # pragma: no branch
 
-        if provider == "postgres":  # pragma: no cover
-            func_sql = f"SELECT STRING_AGG({col}::text, ?) FROM {table}{where_clause}"
+        sep_ph = self._builder._param_placeholder(None)
+        col_sql, table = self._builder._quote_identifier(col), self._builder._quote_identifier(table)
+        if provider == "postgres":
+            func_sql = f"SELECT STRING_AGG({col_sql}::text, {sep_ph}) FROM {table}{where_clause}"
+        elif provider == "mariadb":
+            # A second argument would be concatenated too, not used as separator
+            func_sql = f"SELECT GROUP_CONCAT({col_sql} SEPARATOR {sep_ph}) FROM {table}{where_clause}"
         else:
-            func_sql = f"SELECT GROUP_CONCAT({col}, ?) FROM {table}{where_clause}"
+            func_sql = f"SELECT GROUP_CONCAT({col_sql}, {sep_ph}) FROM {table}{where_clause}"
 
         params: list[Any] = [sep, *extra_params]
         rows = self._db._execute(func_sql, params)

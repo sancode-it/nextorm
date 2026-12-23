@@ -26,6 +26,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, assert_never
 
+from nextorm.sql.identifiers import quote_identifier
 from nextorm.sql.nodes import (
     Alias,
     BinOp,
@@ -49,7 +50,13 @@ from nextorm.sql.nodes import (
     Update,
 )
 
-__all__ = ["SQLBuilder", "SQLiteBuilder", "render"]
+__all__ = [
+    "MariaDBBuilder",
+    "PostgresBuilder",
+    "SQLBuilder",
+    "SQLiteBuilder",
+    "render",
+]
 
 
 class SQLBuilder(ABC):
@@ -59,6 +66,8 @@ class SQLBuilder(ABC):
     ``_render_*`` helpers via ``match/case``.  Subclasses only need to
     override helpers whose dialect behaviour differs.
     """
+
+    _identifier_quote = '"'
 
     # ------------------------------------------------------------------
     # Public API
@@ -130,43 +139,11 @@ class SQLBuilder(ABC):
         """Return the placeholder string for a single parameter."""
 
     def _quote_identifier(self, name: str) -> str:
-        """Return *name* double-quoted if it is a reserved SQL keyword, else as-is.
+        """Quote *name* if needed, using this dialect's quote character.
 
-        Only keywords that are STRICT reserved words (cannot appear as
-        unquoted identifiers) across SQLite, PostgreSQL, and MariaDB are
-        included.  Subclasses may override to use dialect-specific quoting
-        (e.g. backtick for MariaDB/MySQL).
+        See :func:`~nextorm.sql.identifiers.quote_identifier`.
         """
-        # Strict reserved keywords that cannot be used as unquoted table/column names.
-        # These are words that cause syntax errors when used bare as identifiers.
-        _RESERVED = frozenset(
-            {
-                "order",
-                "group",
-                "select",
-                "from",
-                "where",
-                "table",
-                "index",
-                "check",
-                "by",
-                "case",
-                "default",
-                "values",
-                "into",
-                "all",
-                "and",
-                "or",
-                "not",
-                "null",
-                "union",
-                "intersect",
-                "except",
-                "with",
-                "transaction",
-            }
-        )
-        return f'"{name}"' if name.lower() in _RESERVED else name
+        return quote_identifier(name, self._identifier_quote)
 
     def _emit_param(self, node: Param, parts: list[str], params: list[Any]) -> None:
         parts.append(self._param_placeholder(node.name))
@@ -199,14 +176,15 @@ class SQLBuilder(ABC):
         params.extend(node.params)
 
     def _emit_column_ref(self, node: ColumnRef, parts: list[str], params: list[Any]) -> None:
+        column = self._quote_identifier(node.column)
         if node.table:
-            parts.append(f"{self._quote_identifier(node.table)}.{node.column}")
+            parts.append(f"{self._quote_identifier(node.table)}.{column}")
         else:
-            parts.append(node.column)
+            parts.append(column)
 
     def _emit_star(self, node: Star, parts: list[str], params: list[Any]) -> None:
         if node.table:
-            parts.append(f"{node.table}.*")
+            parts.append(f"{self._quote_identifier(node.table)}.*")
         else:
             parts.append("*")
 
@@ -304,7 +282,7 @@ class SQLBuilder(ABC):
 
     def _emit_alias(self, node: Alias, parts: list[str], params: list[Any]) -> None:
         self._emit(node.expr, parts, params)
-        parts.append(f" AS {node.alias}")
+        parts.append(f" AS {self._quote_identifier(node.alias)}")
 
     def _emit_order_item(self, node: OrderItem, parts: list[str], params: list[Any]) -> None:
         self._emit(node.expr, parts, params)
@@ -328,11 +306,11 @@ class SQLBuilder(ABC):
             self._emit(col, parts, params)
         parts.append(f" FROM {self._quote_identifier(node.from_table)}")
         if node.from_alias:
-            parts.append(f" AS {node.from_alias}")
+            parts.append(f" AS {self._quote_identifier(node.from_alias)}")
         for join_type, join_table, join_alias, join_cond in node.joins:
             parts.append(f" {join_type} JOIN {self._quote_identifier(join_table)}")
             if join_alias:
-                parts.append(f" AS {join_alias}")
+                parts.append(f" AS {self._quote_identifier(join_alias)}")
             parts.append(" ON ")
             self._emit(join_cond, parts, params)
         if node.where is not None:
@@ -378,7 +356,7 @@ class SQLBuilder(ABC):
         parts.append(" LIMIT -1")
 
     def _emit_insert(self, node: Insert, parts: list[str], params: list[Any]) -> None:
-        cols = ", ".join(node.columns)
+        cols = ", ".join(self._quote_identifier(c) for c in node.columns)
         parts.append(f"INSERT INTO {self._quote_identifier(node.table)} ({cols}) ")
         if isinstance(node.values, Select):
             self._emit_select(node.values, parts, params)
@@ -402,7 +380,7 @@ class SQLBuilder(ABC):
         for i, (col, val) in enumerate(node.assignments):
             if i:
                 parts.append(", ")
-            parts.append(f"{col} = ")
+            parts.append(f"{self._quote_identifier(col)} = ")
             self._emit(val, parts, params)
         if node.where is not None:
             parts.append(" WHERE ")
@@ -463,6 +441,28 @@ class FormatBuilder(SQLiteBuilder):
 
 
 # ---------------------------------------------------------------------------
+# PostgreSQL and MariaDB dialects
+# ---------------------------------------------------------------------------
+
+
+class PostgresBuilder(FormatBuilder):
+    """Renders SQL AST nodes for PostgreSQL."""
+
+    def _emit_implicit_limit(self, parts: list[str]) -> None:
+        parts.append(" LIMIT ALL")
+
+
+class MariaDBBuilder(FormatBuilder):
+    """Renders SQL AST nodes for MariaDB and MySQL."""
+
+    _identifier_quote = "`"
+
+    def _emit_implicit_limit(self, parts: list[str]) -> None:
+        # There is no "no limit" keyword: the manual suggests a huge number
+        parts.append(" LIMIT 18446744073709551615")
+
+
+# ---------------------------------------------------------------------------
 # Convenience helper
 # ---------------------------------------------------------------------------
 
@@ -484,4 +484,10 @@ PARAM_STYLE_BUILDERS: dict[str, type[SQLBuilder]] = {
     "qmark": SQLiteBuilder,
     "format": FormatBuilder,
     "pyformat": FormatBuilder,
+}
+
+#: Builders for providers whose dialect differs beyond the param-style.
+PROVIDER_BUILDERS: dict[str, type[SQLBuilder]] = {
+    "postgres": PostgresBuilder,
+    "mariadb": MariaDBBuilder,
 }

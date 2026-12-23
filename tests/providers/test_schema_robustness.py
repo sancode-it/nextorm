@@ -165,3 +165,12 @@ class TestTransactions:
             await adb._execute_dml(_INSERT, [])
         assert _count(provider) == 1
         await adb.close()
+
+
+def test_migrate_keeps_the_migration_history() -> None:
+    db = Database(entities=ENTITIES)
+    db.bind("sqlite", ":memory:")
+    db.generate_mapping(create_tables=True)
+    db.execute("CREATE TABLE _nextorm_migrations (version TEXT PRIMARY KEY)")
+    assert db.migrate() == []
+    db.close()

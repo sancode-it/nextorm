@@ -11,6 +11,9 @@ from uuid import UUID
 
 from nextorm.fields import AttrValue
 
+#: The table in which the migration runner records applied migrations.
+TRACKING_TABLE = "_nextorm_migrations"
+
 __all__ = ["Column", "ForeignKey", "Index", "Table"]
 
 

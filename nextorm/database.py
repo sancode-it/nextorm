@@ -45,7 +45,7 @@ from nextorm.providers.base import (
     get_sync_provider,
 )
 from nextorm.schema.builder import build_schema
-from nextorm.schema.core import Table
+from nextorm.schema.core import TRACKING_TABLE, Table
 from nextorm.schema.ddl import (
     DDLRenderer,
     MariaDBRenderer,
@@ -53,7 +53,7 @@ from nextorm.schema.ddl import (
     SQLiteRenderer,
 )
 from nextorm.schema.diff import diff_schemas
-from nextorm.sql.builder import PARAM_STYLE_BUILDERS, SQLBuilder, SQLiteBuilder
+from nextorm.sql.builder import PARAM_STYLE_BUILDERS, PROVIDER_BUILDERS, SQLBuilder, SQLiteBuilder
 from nextorm.sql.nodes import (
     BinOp,
     ColumnRef,
@@ -139,6 +139,12 @@ def _statement_scope(db: Any, conn: Any) -> Generator[None]:
         conn.rollback()
         raise
     conn.commit()
+
+
+def _exists_sql(builder: SQLBuilder | None, table: str) -> str:
+    """Return the query telling whether *table* holds any row."""
+    assert builder is not None
+    return f"SELECT 1 FROM {builder._quote_identifier(table)} LIMIT 1"
 
 
 def _advance_sequence(
@@ -334,7 +340,7 @@ class Database:
         if provider in _DDL_RENDERERS:
             self._renderer = _DDL_RENDERERS[provider]()
         self._sync_provider_instance = get_sync_provider(provider)()
-        builder_cls = PARAM_STYLE_BUILDERS.get(
+        builder_cls = PROVIDER_BUILDERS.get(provider) or PARAM_STYLE_BUILDERS.get(
             self._sync_provider_instance.param_style, SQLiteBuilder
         )
         self._builder = builder_cls()
@@ -600,7 +606,7 @@ class Database:
             if not with_all_data:
                 try:
                     # Build proper SQL with quoting if needed
-                    select_stmt = f"SELECT 1 FROM {table_name} LIMIT 1"
+                    select_stmt = _exists_sql(self._builder, table_name)
                     cursor = conn.cursor()
                     try:
                         cursor.execute(select_stmt)
@@ -655,7 +661,7 @@ class Database:
                 cursor = conn.cursor()
                 try:
                     for table_name in self._schema:
-                        cursor.execute(f"SELECT 1 FROM {table_name} LIMIT 1")
+                        cursor.execute(_exists_sql(self._builder, table_name))
                         if cursor.fetchone():
                             raise RuntimeError(
                                 f"Table {table_name} is not empty. "
@@ -714,6 +720,7 @@ class Database:
         conn = self._ensure_connection()
         try:
             current = self._sync_provider_instance.introspect(conn)
+            current.pop(TRACKING_TABLE, None)  # not an entity, but not to be dropped
             ops = diff_schemas(current, self._schema)
             stmts = self._renderer.render_all(ops)
             if stmts:

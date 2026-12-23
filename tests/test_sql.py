@@ -77,7 +77,7 @@ def test_format_builder_with_value() -> None:
         where=BinOp(ColumnRef("age"), ">=", Param(value=18)),
     )
     sql_str, params = render(node, builder=builder)
-    assert sql_str == "SELECT name FROM user WHERE age >= %s"
+    assert sql_str == 'SELECT name FROM "user" WHERE age >= %s'
     assert params == [18]
 
 
@@ -308,7 +308,7 @@ def test_order_desc_nulls_first() -> None:
 
 def test_select_star() -> None:
     node = Select(columns=(Star(),), from_table="user")
-    assert sql(node) == "SELECT * FROM user"
+    assert sql(node) == 'SELECT * FROM "user"'
 
 
 def test_select_columns() -> None:
@@ -316,12 +316,12 @@ def test_select_columns() -> None:
         columns=(ColumnRef("id"), ColumnRef("name")),
         from_table="user",
     )
-    assert sql(node) == "SELECT id, name FROM user"
+    assert sql(node) == 'SELECT id, name FROM "user"'
 
 
 def test_select_with_alias() -> None:
     node = Select(columns=(Star(),), from_table="user", from_alias="u")
-    assert sql(node) == "SELECT * FROM user AS u"
+    assert sql(node) == 'SELECT * FROM "user" AS u'
 
 
 def test_select_where() -> None:
@@ -330,7 +330,7 @@ def test_select_where() -> None:
         from_table="user",
         where=BinOp(ColumnRef("id"), "=", Param()),
     )
-    assert sql(node) == "SELECT * FROM user WHERE id = ?"
+    assert sql(node) == 'SELECT * FROM "user" WHERE id = ?'
 
 
 def test_select_distinct() -> None:
@@ -339,7 +339,7 @@ def test_select_distinct() -> None:
         from_table="user",
         distinct=True,
     )
-    assert sql(node) == "SELECT DISTINCT email FROM user"
+    assert sql(node) == 'SELECT DISTINCT email FROM "user"'
 
 
 def test_select_order_by() -> None:
@@ -348,7 +348,7 @@ def test_select_order_by() -> None:
         from_table="user",
         order_by=(OrderItem(ColumnRef("name"), descending=True),),
     )
-    assert sql(node) == "SELECT * FROM user ORDER BY name DESC"
+    assert sql(node) == 'SELECT * FROM "user" ORDER BY name DESC'
 
 
 def test_select_limit_offset() -> None:
@@ -358,12 +358,12 @@ def test_select_limit_offset() -> None:
         limit=10,
         offset=20,
     )
-    assert sql(node) == "SELECT * FROM user LIMIT 10 OFFSET 20"
+    assert sql(node) == 'SELECT * FROM "user" LIMIT 10 OFFSET 20'
 
 
 def test_select_limit_only() -> None:
     node = Select(columns=(Star(),), from_table="user", limit=5)
-    assert sql(node) == "SELECT * FROM user LIMIT 5"
+    assert sql(node) == 'SELECT * FROM "user" LIMIT 5'
 
 
 def test_select_group_by() -> None:
@@ -372,7 +372,7 @@ def test_select_group_by() -> None:
         from_table="user",
         group_by=(ColumnRef("status"),),
     )
-    assert sql(node) == "SELECT status, COUNT(*) AS cnt FROM user GROUP BY status"
+    assert sql(node) == 'SELECT status, COUNT(*) AS cnt FROM "user" GROUP BY status'
 
 
 def test_select_having() -> None:
@@ -383,7 +383,7 @@ def test_select_having() -> None:
         having=BinOp(FunctionCall("COUNT", (Star(),)), ">", Literal(5)),
     )
     assert sql(node) == (
-        "SELECT status, COUNT(*) AS cnt FROM user GROUP BY status HAVING COUNT(*) > 5"
+        'SELECT status, COUNT(*) AS cnt FROM "user" GROUP BY status HAVING COUNT(*) > 5'
     )
 
 
@@ -401,7 +401,7 @@ def test_select_inner_join() -> None:
             ),
         ),
     )
-    assert sql(node) == 'SELECT * FROM "order" AS o INNER JOIN user AS u ON u.id = o.user_id'
+    assert sql(node) == 'SELECT * FROM "order" AS o INNER JOIN "user" AS u ON u.id = o.user_id'
 
 
 def test_select_left_join_no_alias() -> None:
@@ -417,7 +417,7 @@ def test_select_left_join_no_alias() -> None:
             ),
         ),
     )
-    assert sql(node) == 'SELECT * FROM "order" LEFT JOIN user ON user.id = "order".user_id'
+    assert sql(node) == 'SELECT * FROM "order" LEFT JOIN "user" ON "user".id = "order".user_id'
 
 
 def test_select_multiple_order_by() -> None:
@@ -443,7 +443,7 @@ def test_insert_values() -> None:
         columns=("name", "email"),
         values=(Param(), Param()),
     )
-    assert sql(node) == "INSERT INTO user (name, email) VALUES (?, ?)"
+    assert sql(node) == 'INSERT INTO "user" (name, email) VALUES (?, ?)'
 
 
 def test_insert_with_returning() -> None:
@@ -453,7 +453,7 @@ def test_insert_with_returning() -> None:
         values=(Param(),),
         returning="id",
     )
-    assert sql(node) == "INSERT INTO user (name) VALUES (?) RETURNING id"
+    assert sql(node) == 'INSERT INTO "user" (name) VALUES (?) RETURNING id'
 
 
 def test_insert_select() -> None:
@@ -462,7 +462,7 @@ def test_insert_select() -> None:
         from_table="temp_user",
     )
     node = Insert(table="user", columns=("name", "email"), values=sub)
-    assert sql(node) == "INSERT INTO user (name, email) SELECT name, email FROM temp_user"
+    assert sql(node) == 'INSERT INTO "user" (name, email) SELECT name, email FROM temp_user'
 
 
 # ---------------------------------------------------------------------------
@@ -475,7 +475,7 @@ def test_update_no_where() -> None:
         table="user",
         assignments=(("active", Literal(False)),),
     )
-    assert sql(node) == "UPDATE user SET active = 0"
+    assert sql(node) == 'UPDATE "user" SET active = 0'
 
 
 def test_update_with_where() -> None:
@@ -484,7 +484,7 @@ def test_update_with_where() -> None:
         assignments=(("name", Param()), ("email", Param())),
         where=BinOp(ColumnRef("id"), "=", Param()),
     )
-    assert sql(node) == "UPDATE user SET name = ?, email = ? WHERE id = ?"
+    assert sql(node) == 'UPDATE "user" SET name = ?, email = ? WHERE id = ?'
 
 
 def test_update_multiple_assignments() -> None:
@@ -505,7 +505,7 @@ def test_update_multiple_assignments() -> None:
 
 def test_delete_no_where() -> None:
     node = Delete(table="user")
-    assert sql(node) == "DELETE FROM user"
+    assert sql(node) == 'DELETE FROM "user"'
 
 
 def test_delete_with_where() -> None:
@@ -513,7 +513,7 @@ def test_delete_with_where() -> None:
         table="user",
         where=BinOp(ColumnRef("id"), "=", Param()),
     )
-    assert sql(node) == "DELETE FROM user WHERE id = ?"
+    assert sql(node) == 'DELETE FROM "user" WHERE id = ?'
 
 
 # ---------------------------------------------------------------------------

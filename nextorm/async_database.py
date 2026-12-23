@@ -35,6 +35,7 @@ from nextorm.database import (
     _advance_sequence,
     _build_pk_where,
     _database_registry,
+    _exists_sql,
     _get_pk_val,
 )
 from nextorm.debug import (
@@ -65,9 +66,9 @@ from nextorm.providers.base import (
     get_async_provider,
 )
 from nextorm.schema.builder import build_schema
-from nextorm.schema.core import Table
+from nextorm.schema.core import TRACKING_TABLE, Table
 from nextorm.schema.ddl import DDLRenderer
-from nextorm.sql.builder import PARAM_STYLE_BUILDERS, SQLBuilder, SQLiteBuilder
+from nextorm.sql.builder import PARAM_STYLE_BUILDERS, PROVIDER_BUILDERS, SQLBuilder, SQLiteBuilder
 from nextorm.sql.nodes import (
     Alias,
     BinOp,
@@ -267,7 +268,7 @@ class AsyncDatabase:
         if provider in _DDL_RENDERERS:  # pragma: no branch
             self._renderer = _DDL_RENDERERS[provider]()
         self._async_provider_instance = get_async_provider(provider)()
-        builder_cls = PARAM_STYLE_BUILDERS.get(
+        builder_cls = PROVIDER_BUILDERS.get(provider) or PARAM_STYLE_BUILDERS.get(
             self._async_provider_instance.param_style, SQLiteBuilder
         )
         self._builder = builder_cls()
@@ -359,6 +360,7 @@ class AsyncDatabase:
                 "Use the sync Database.migrate() instead."
             )
 
+        current.pop(TRACKING_TABLE, None)  # not an entity, but not to be dropped
         ops = diff_schemas(current, self._schema)
         stmts = self._renderer.render_all(ops)
         if stmts:
@@ -464,7 +466,7 @@ class AsyncDatabase:
         conn = self._ensure_connection()
         if not with_all_data:
             try:
-                rows = await self._execute(f"SELECT 1 FROM {table_name} LIMIT 1", [])
+                rows = await self._execute(_exists_sql(self._builder, table_name), [])
                 if rows:
                     raise RuntimeError(
                         f"Table {table_name} is not empty. "
@@ -503,7 +505,7 @@ class AsyncDatabase:
         if not with_all_data:
             for table_name in self._schema:
                 try:
-                    rows = await self._execute(f"SELECT 1 FROM {table_name} LIMIT 1", [])
+                    rows = await self._execute(_exists_sql(self._builder, table_name), [])
                     if rows:
                         raise RuntimeError(
                             f"Table {table_name} is not empty. "
@@ -1637,10 +1639,15 @@ class AsyncQuerySet[ET: Entity]:
         table = self._table.name
         where_clause = where_parts[0] if where_parts else ""  # pragma: no branch
 
-        if provider == "postgres":  # pragma: no cover
-            func_sql = f"SELECT STRING_AGG({col}::text, ?) FROM {table}{where_clause}"
+        sep_ph = self._builder._param_placeholder(None)
+        col_sql, table = self._builder._quote_identifier(col), self._builder._quote_identifier(table)
+        if provider == "postgres":
+            func_sql = f"SELECT STRING_AGG({col_sql}::text, {sep_ph}) FROM {table}{where_clause}"
+        elif provider == "mariadb":
+            # A second argument would be concatenated too, not used as separator
+            func_sql = f"SELECT GROUP_CONCAT({col_sql} SEPARATOR {sep_ph}) FROM {table}{where_clause}"
         else:
-            func_sql = f"SELECT GROUP_CONCAT({col}, ?) FROM {table}{where_clause}"
+            func_sql = f"SELECT GROUP_CONCAT({col_sql}, {sep_ph}) FROM {table}{where_clause}"
 
         params: list[Any] = [sep, *extra_params]
         rows = await self._db._execute(func_sql, params)

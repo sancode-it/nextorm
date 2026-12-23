@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from nextorm.fields import AttrValue
+from nextorm.schema.core import TRACKING_TABLE
 
 if TYPE_CHECKING:
     from nextorm.database import Database
@@ -88,8 +89,6 @@ class MigrationStatus:
 # ---------------------------------------------------------------------------
 # Schema snapshot helpers
 # ---------------------------------------------------------------------------
-
-_TRACKING_TABLE = "_nextorm_migrations"
 
 
 def _schema_to_dict(schema: dict[str, Any]) -> dict[str, Any]:
@@ -199,7 +198,7 @@ def _generate_migration_body(ops: list[str]) -> str:
 def _ensure_tracking_table(db: Database) -> None:
     """Create the _nextorm_migrations tracking table if it doesn't exist."""
     db._execute_dml(
-        f"CREATE TABLE IF NOT EXISTS {_TRACKING_TABLE} "
+        f"CREATE TABLE IF NOT EXISTS {TRACKING_TABLE} "
         # VARCHAR, as MariaDB cannot use a TEXT column as primary key
         "(version VARCHAR(255) NOT NULL PRIMARY KEY,"
         " applied_at VARCHAR(64) NOT NULL DEFAULT '')",
@@ -209,7 +208,7 @@ def _ensure_tracking_table(db: Database) -> None:
 
 def _applied_versions(db: Database) -> dict[str, str]:
     """Return ``{version: applied_at}`` for every recorded migration."""
-    rows = db._execute(f"SELECT version, applied_at FROM {_TRACKING_TABLE}", [])
+    rows = db._execute(f"SELECT version, applied_at FROM {TRACKING_TABLE}", [])
     return {row[0]: (row[1] or "") for row in rows}
 
 
@@ -223,7 +222,7 @@ def _record_version(db: Database, version: str) -> None:
     assert db._builder is not None
     sql, params = db._builder.render(
         Insert(
-            table=_TRACKING_TABLE,
+            table=TRACKING_TABLE,
             columns=("version", "applied_at"),
             values=(Param(value=version), Param(value=now)),
         )

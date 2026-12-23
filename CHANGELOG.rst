@@ -6,6 +6,14 @@ Changelog
 
 **Fixes:**
 
+- Table, column and alias names that are reserved words in SQLite, PostgreSQL or
+  MariaDB (``user``, ``order``, …) or contain capitals are now quoted in every
+  statement, with backticks on MariaDB. Before, an entity named ``User`` could
+  not be saved on PostgreSQL. An existing database whose columns were created
+  unquoted with capitals in the mapped name needs lower-case ``column=`` names.
+- ``offset()`` without ``limit()`` works on PostgreSQL and MariaDB.
+- ``group_concat()`` works on PostgreSQL and MariaDB.
+- ``migrate()`` no longer drops the ``_nextorm_migrations`` history table.
 - ``db.execute()`` and bulk statements inside a ``db_session`` are now committed
   (or rolled back) even when the session holds no entity of that database.
   Before, they were silently lost.
