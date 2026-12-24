@@ -43,6 +43,20 @@ __all__ = [
 ]
 
 
+#: ``CLIENT_FOUND_ROWS`` of the MySQL protocol.
+_CLIENT_FOUND_ROWS = 2
+
+
+def _with_found_rows(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Make ``UPDATE`` count the rows it matched, as other databases do.
+
+    By default MariaDB counts only the rows whose values changed, so writing a
+    value that is already stored looked like a concurrent change to the
+    optimistic check.
+    """
+    return {**kwargs, "client_flag": kwargs.get("client_flag", 0) | _CLIENT_FOUND_ROWS}
+
+
 # ---------------------------------------------------------------------------
 # Sync — PyMySQL
 # ---------------------------------------------------------------------------
@@ -144,7 +158,8 @@ class MariaDBSyncProvider(SyncProvider):
         """Open a :class:`pymysql.connections.Connection`.
 
         Parameters are forwarded to :func:`pymysql.connect`; typical keyword
-        arguments are ``host``, ``user``, ``password``, ``database``.
+        arguments are ``host``, ``user``, ``password``, ``database``.  The
+        ``CLIENT_FOUND_ROWS`` flag is always added to ``client_flag``.
 
         Raises
         ------
@@ -158,7 +173,7 @@ class MariaDBSyncProvider(SyncProvider):
                 "pymysql is required for sync MariaDB/MySQL support. "
                 "Install with: pip install nextorm[mariadb]"
             ) from exc
-        raw = _my.connect(*args, **kwargs)
+        raw = _my.connect(*args, **_with_found_rows(kwargs))
         return MariaDBSyncConnection(raw)
 
     def execute_ddl(self, connection: SyncConnection, statements: list[str]) -> None:
@@ -299,7 +314,8 @@ class MariaDBAsyncProvider(AsyncProvider):
         """Open an :class:`asyncmy.connection.Connection`.
 
         Parameters are forwarded to :func:`asyncmy.connect`; typical keyword
-        arguments are ``host``, ``user``, ``password``, ``database``.
+        arguments are ``host``, ``user``, ``password``, ``database``.  The
+        ``CLIENT_FOUND_ROWS`` flag is always added to ``client_flag``.
 
         Raises
         ------
@@ -314,7 +330,7 @@ class MariaDBAsyncProvider(AsyncProvider):
                 "asyncmy is required for async MariaDB/MySQL support. "
                 "Install with: pip install nextorm[mariadb]"
             ) from exc
-        raw = await _am.connect(*args, **kwargs)
+        raw = await _am.connect(*args, **_with_found_rows(kwargs))
         return MariaDBAsyncConnection(raw)
 
     async def execute_ddl(self, connection: AsyncConnection, statements: list[str]) -> None:

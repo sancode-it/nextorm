@@ -6,6 +6,10 @@ Changelog
 
 **Fixes:**
 
+- On MariaDB, assigning a value that is already stored no longer raises
+  ``OptimisticCheckError``. Connections use ``CLIENT_FOUND_ROWS``, so ``UPDATE``
+  row counts, also those of ``execute()`` and bulk updates, include matched rows
+  that did not change, as on SQLite and PostgreSQL.
 - ``add()`` on a relation collection works with objects that are not saved yet.
 - ``prefetch()`` accepts ``Single`` attributes, such as ``Post.author``.
 - A commit no longer fails when a new object refers to another new one whose
