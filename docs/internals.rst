@@ -84,6 +84,13 @@ objects from entity metadata.  ``build_schema(entities)`` walks each entity's
 ``_fields_`` and ``_relations_`` and produces the full table+column+FK graph.
 
 ``DDLRenderer`` serialises this graph to SQL ``CREATE TABLE`` statements.
+``create_tables()``, ``drop_tables()`` and ``render_all()`` order them by foreign
+keys (``nextorm.schema.order``); PostgreSQL and MariaDB add the keys that close a
+reference cycle afterwards.
+
+The columns behind primary keys, references and join tables, which may be
+several, are defined once in ``nextorm._relations`` for both the schema and the
+runtime.  ``nextorm._prefetch`` plans the batch loading for sync and async.
 ``diff_schemas`` compares two serialised schema dicts and emits ``ALTER TABLE``
 statements — this is what ``makemigrations`` uses to auto-generate migration files.
 
@@ -105,6 +112,10 @@ from ``nextorm.sql.nodes``:
 When a terminal method (``fetch_all()``, ``count()``, …) is called, the
 :class:`~nextorm.sql.builder.SQLBuilder` renders the AST to a parameterised
 SQL string and hands it to ``Database._execute()``.
+
+``PostgresBuilder`` and ``MariaDBBuilder`` cover dialect differences.  Names are
+quoted when reserved or not lower case (``nextorm.sql.identifiers``), and a
+``RowRef`` node, standing for a composite key, is expanded column by column.
 
 Each ``QuerySet`` method returns a shallow *clone* so the original is never
 mutated — the builder pattern is fully immutable.
@@ -147,7 +158,8 @@ The session-exit path implements a PonyORM-style staged commit:
 
 ``_collect_dbs`` discovers database instances by inspecting the ``_db_``
 instance variable of every entity in the session cache (identity map, pending
-save queue, and dirty set).
+save queue, and dirty set), then adds the databases that registered themselves
+by running a statement.
 
 Optimistic concurrency
 -----------------------
@@ -188,16 +200,18 @@ custom providers:
 
    register_provider("mydb", MySyncProvider)
 
-A :class:`~nextorm.providers.SyncProvider` must implement:
+A :class:`~nextorm.providers.SyncProvider` must define:
 
 .. code-block:: python
 
-   class SyncProvider:
+   class MySyncProvider(SyncProvider):
+       name = "mydb"
+       param_style = "qmark"   # or "format", "pyformat", ...
+
+       def placeholder(self, param_name: str | None = None) -> str: ...
        def connect(self, *args, **kwargs) -> SyncConnection: ...
-       def last_insert_id(self, cursor: SyncCursor) -> int | None: ...
-       def sql_builder_class(self) -> type[SQLBuilder]: ...
-       def ddl_renderer_class(self) -> type[DDLRenderer]: ...
-       def paramstyle(self) -> str: ...   # "qmark" | "format" | "pyformat"
+       def execute_ddl(self, connection, statements: list[str]) -> None: ...  # commits
+       def introspect(self, connection) -> dict[str, Table]: ...
 
 Connection lifecycle
 --------------------

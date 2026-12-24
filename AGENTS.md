@@ -63,7 +63,10 @@ nextorm/              Source package
   generators.py       Generator-expression query front-end (select/avg/sum/…)
                       Bytecode decompiler (Python 3.12–3.15 compatible)
   expr.py             ColumnExpr descriptor for column-level query nodes
-  sql/                SQL AST nodes + builder (SQLiteBuilder, PostgresBuilder, …)
+  _relations.py       Key, foreign-key and join-table columns (DDL and runtime)
+  _prefetch.py        Prefetch plan shared by the sync and async query sets
+  sql/                SQL AST nodes + builders (SQLiteBuilder, PostgresBuilder,
+                      MariaDBBuilder) and identifier quoting (identifiers.py)
   schema/             DDL renderer + schema introspection
   migrations/         File-based migration runner + CLI
   providers/          Provider abstraction (SyncProvider, AsyncProvider, …)
@@ -92,6 +95,20 @@ docs/                 Sphinx documentation (Furo theme)
 `Database(entities=[...])` or `db.register(...)` scopes a database to a subset.
 `_find_db_for_entity(cls)` walks `_database_registry` to locate the right db.
 
+### Relations and composite keys
+
+A primary key may span several columns, so never assume `<name>_id` or a single
+PK field. Take column names and conditions from `_relations.py` (`fk_columns`,
+`join_table`, `match`, …); `_pk_field_` is `None` for a composite key. A
+composite comparison is a `RowRef` node that the builder expands.
+
+### SQL and dialects
+
+Build statements from `sql/nodes.py` instead of f-strings, so that names are
+quoted and placeholders match the driver. Where raw SQL is unavoidable, use the
+builder's `_quote_identifier()` and `_param_placeholder()`. Test dialect-related
+changes on all three databases (`tests/providers/servers.py`).
+
 ### Session / dirty tracking
 
 `db_session` (context manager or decorator) keeps a thread-local + `ContextVar`
@@ -99,6 +116,10 @@ stack in `_SessionStack`. Field descriptors record attribute accesses in
 `_read_cols_` and mutations in `_dirty_cols_` on the entity instance.
 On commit, only changed columns appear in `UPDATE` statements; only accessed
 columns are checked by optimistic concurrency.
+
+Statements run in `_statement_scope()` (async: `_astatement_scope()`). Inside a
+session it registers the database, so that the session commits or rolls it back.
+Outside one, each statement is its own transaction.
 
 ### Query compilation
 
@@ -147,16 +168,17 @@ foreign key column with the entity or primary key value. All keyword handling �
 
 ### Prefetch / N+1
 
-`QuerySet.prefetch(*relations)` issues one extra `WHERE pk IN (...)` batch
-query per relation after the main SELECT.  Access a relation attribute without
+`QuerySet.prefetch(*relations)` loads each relation in one batch query after the
+main SELECT (two for many-to-many: the links, then the entities). Access a relation attribute without
 prefetch triggers a per-row lazy SELECT — classic N+1 risk.
 
 ### Migrations
 
 `nextorm makemigrations` / `nextorm migrate` / `nextorm showmigrations` are
 the CLI entry points (also available as `MigrationRunner` in Python).
-Migration files live in a configurable directory; a `_migration_history` table
-tracks applied versions.
+Migration files live in a configurable directory; a `_nextorm_migrations` table
+tracks applied versions. Creating and dropping tables follows foreign-key order
+(`schema/order.py`).
 
 ### Field Markers
 
@@ -174,8 +196,8 @@ tracks applied versions.
 - `Set[Entity]` — one-to-many or many-to-many
 
 **Relation options** (`Single` and `Set`):
-- `column` — override FK column name (Single only)
-- `reverse_column` — override reverse FK column name in join table (Set only)
+- `column` / `columns` — FK column name(s); on a many-to-many `Set`, the join-table column(s) holding this entity's key
+- `reverse_column` / `reverse_columns` — join-table column(s) holding the related entity's key (many-to-many only)
 - `fk_name` — override foreign key constraint name
 - `table` — override join table name (many-to-many only)
 - `nullable` — allow NULL in FK (Single only)
@@ -300,7 +322,7 @@ Any failure in any gate means the work is not complete.
 
 **Database servers:** the PostgreSQL and MariaDB integration tests (`tests/providers/`, parts of `tests/test_database.py` and `tests/test_async_database.py`) are skipped when no server is reachable, and `pdm coverage` then stays below 100% for the provider code. Point them at your servers with `NEXTORM_POSTGRES_DSN` and `NEXTORM_MARIADB_HOST`/`_USER`/`_PASSWORD`/`_DATABASE`; `docs/developing.rst` shows how to set the servers up.
 
-**CI** (`.github/workflows/ci.yml`): the `test` job runs lint, type checks and the SQLite tests on every Python version including PyPy. The `test-db` job starts PostgreSQL 16 and MariaDB 10.11 service containers (user, password and database `nextorm`/`nextorm`/`nextorm_test`, the defaults of the MariaDB tests), runs the whole suite on CPython 3.12–3.15 and enforces 100% branch coverage on Python 3.14 with `--cov-fail-under=100`. 100% is not reachable on Python 3.12, because the Python 3.13 bytecode handling in `generators.py` never runs there.
+**CI** (`.github/workflows/ci.yml`): the `test` job runs lint, type checks and the SQLite tests on every Python version including PyPy. The `test-db` job starts PostgreSQL 18 and MariaDB 11.8 service containers (user, password and database `nextorm`/`nextorm`/`nextorm_test`, the defaults of the MariaDB tests), runs the whole suite on CPython 3.12–3.15 and enforces 100% branch coverage on Python 3.14 with `--cov-fail-under=100`. 100% is not reachable on Python 3.12, because the Python 3.13 bytecode handling in `generators.py` never runs there.
 
 ---
 
@@ -318,6 +340,8 @@ Any failure in any gate means the work is not complete.
   to crash on Python 3.13.  Keep `ForwardRef` out of public type annotations.
 - **`pdm coverage` vs `pdm test`** — always use `pdm coverage` to verify the
   100% requirement; `pdm test` does not report coverage.
+- **`composite_key()` / `composite_index()`** — only registered when assigned to
+  a class attribute (`_unq = composite_key("a", "b")`); a bare call does nothing.
 - **`db.close()` vs `await db.close()`** — `Database.close()` is sync;
   `AsyncDatabase.close()` is a coroutine: `await db.close()`.  There is no
   `db.aclose()`.

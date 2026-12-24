@@ -67,6 +67,11 @@ Generated migrations create a table after the tables it references and drop it
 before them.  On PostgreSQL and MariaDB, foreign keys that form a reference
 cycle are added by separate statements once all tables exist.
 
+.. note::
+
+   Adding a relation to an *existing* table adds the column, but no foreign key
+   constraint.  Add the constraint in the migration yourself if you need it.
+
 CLI reference
 -------------
 

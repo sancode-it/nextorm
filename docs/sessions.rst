@@ -38,6 +38,12 @@ Session lifecycle
    write all pending inserts/updates; then every database is committed, primary-first.
 4. **Exit (exception)** — every database is rolled back; the exception propagates.
 
+A database takes part in the session once it holds one of its entities or runs a
+statement, so ``db.execute()`` and bulk updates and deletes are committed or
+rolled back with the session.
+
+Outside a session every statement, including a read, is its own transaction.
+
 Dirty tracking
 ~~~~~~~~~~~~~~
 
@@ -137,7 +143,7 @@ When a session spans multiple databases, NextORM uses a *staged commit*:
    commit is already durable).
 
 The *primary* database is the one whose entity appears first in the session's
-identity map.
+identity map.  Databases that only ran statements follow those with entities.
 
 Session depth and introspection
 --------------------------------

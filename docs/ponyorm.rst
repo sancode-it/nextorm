@@ -231,7 +231,7 @@ this automatically — you must declare relations to prefetch:
        print(post.author.name)   # lazy SELECT each time
 
    # With prefetch — one batch query for all authors
-   posts = db.select(Post).prefetch(Post.author).fetch_all()
+   posts = db.select(Post).prefetch("author").fetch_all()
    for post in posts:
        print(post.author.name)   # pre-populated, no extra SQL
 

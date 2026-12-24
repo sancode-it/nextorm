@@ -65,8 +65,10 @@ described here manually.  See :doc:`../entities` for usage examples.
    **Options** (passed as ``Set[T](…)``):
 
    - ``table``: (M2M only) Override join table name; defaults to ``{a}_{b}`` (alphabetical)
-   - ``reverse_column``: (M2M only) Override the FK column name to this entity; defaults to ``{entity_name}_id``
-   - ``reverse_columns``: (M2M only) Override the composite FK column names; overrides ``reverse_column``
+   - ``column``: (M2M only) Join table column holding this entity's key; defaults to ``{entity_name}_id``
+   - ``columns``: (M2M only) The same for a composite key
+   - ``reverse_column``: (M2M only) Join table column holding the related entity's key
+   - ``reverse_columns``: (M2M only) The same for a composite key
 
 .. py:class:: nextorm.fields.Single[T]
 

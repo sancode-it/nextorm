@@ -1035,10 +1035,12 @@ class RelationSpec:
     --------------------------------
     table:
         Override the many-to-many join table name.
+    column:
+        Override the join-table column holding the declaring entity's key.
     reverse_column:
-        Override the join-table column that points back to the declaring entity.
-    reverse_columns:
-        Composite version of ``reverse_column``.
+        Override the join-table column holding the related entity's key.
+    columns, reverse_columns:
+        Composite versions of ``column`` and ``reverse_column``.
 
     Parameters — both kinds
     ------------------------

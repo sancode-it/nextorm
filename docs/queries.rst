@@ -282,6 +282,16 @@ Joins
        Comment, Comment.post_id == Post.id, join_type="LEFT"
    ).fetch_all()
 
+Comparing with ``None``
+-----------------------
+
+``== None``, ``!= None`` and ``filter(field=None)`` mean ``IS NULL`` and
+``IS NOT NULL``, as ``is_null()`` does:
+
+.. code-block:: python
+
+   db.select(Comment).filter(post=None)
+
 Eager loading (prefetch)
 ------------------------
 
@@ -289,7 +299,7 @@ Avoid N+1 queries by declaring which relations to eager-load:
 
 .. code-block:: python
 
-   posts = db.select(Post).prefetch(Post.comments, Post.author).fetch_all()
+   posts = db.select(Post).prefetch("comments", "author").fetch_all()
    for post in posts:
        # post.comments already loaded — no extra query
        print(post.author.name, len(post.comments))

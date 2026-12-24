@@ -67,7 +67,9 @@ It brings the expressive PonyORM query style into the era of Python 3.12+ type a
 
    with db_session:
        p = Product(name="Widget", price=9.99)
-       p.tags.add(Tag(name="new"))
+       tag = Tag(name="new")
+       db.flush()                  # linking needs the ids of both objects
+       p.tags.add(tag)
 
    products = db.select(Product).filter(Product.price < 20).fetch_all()
 

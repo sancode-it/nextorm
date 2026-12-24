@@ -64,8 +64,9 @@ db.generate_mapping(create_tables=True)
 with db_session:
     t = Tag(name="sale")
     p = Product(name="Widget", price=9.99, sku="WGT-1")
+    db.flush()  # INSERT now: linking needs the ids of both objects
     p.tags.add(t)
-# ← INSERT fires here; p.id and t.id are now set
+# ← commit; p.id and t.id are set
 
 # Read — class-level shortcuts (no explicit db reference needed)
 widgets = Product.select().filter(Product.price < 20).fetch_all()
@@ -96,6 +97,8 @@ async def main() -> None:
     pending = await Task.aselect().filter(Task.done == False).fetch_all()
     task = await Task.aget(title="Buy milk")  # None if not found
     print(pending)
+
+    await db.close()
 
 
 asyncio.run(main())
@@ -148,7 +151,7 @@ Join here: **https://discord.gg/PevUtddqCM**
 pdm install --dev  # install dev dependencies
 pdm test           # run tests
 pdm coverage       # tests + branch coverage (must be 100%)
-pdm typecheck      # pyright + mypy
+pdm typecheck      # pyright + mypy + verifytypes
 pdm lint           # ruff
 pdm format         # ruff format
 pdm docs-html      # build Sphinx docs

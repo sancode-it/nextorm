@@ -101,6 +101,8 @@ use ``await`` everywhere:
        task = await Task.aget(title="Buy milk")   # None if not found
        print(results)
 
+       await db.close()            # otherwise the script does not exit
+
    asyncio.run(main())
 
 Entity registration

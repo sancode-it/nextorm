@@ -79,6 +79,39 @@ Declare ``Set[T]`` on **both** entities. NextORM infers a join table automatical
 The join table name is derived from the two entity names sorted alphabetically
 (e.g. ``product_tag``). You can customise it with ``Set(table=...)``.
 
+An entity may be related to itself.  The join table is then named after the
+entity and the first of the two relation names (``person_followers``), and its
+columns are ``person_id`` and ``person_id_2``:
+
+.. code-block:: python
+
+   class Person(Entity):
+       follows:   Set["Person"] = Set(reverse="followers")
+       followers: Set["Person"] = Set(reverse="follows")
+
+Composite keys
+--------------
+
+Relations to an entity with a composite primary key are used like any other.
+NextORM creates one column per key column and a single foreign key over them,
+and you compare the relation with an entity as usual:
+
+.. code-block:: python
+
+   class Order(Entity):
+       shop:   Req[str]
+       number: Req[int]
+       items:  Set["Item"]
+       pk = PrimaryKey("shop", "number")
+
+   class Item(Entity):
+       order: Single[Order]          # columns order_shop, order_number
+
+   db.select(Item).filter(Item.order == order)
+
+A primary key that includes a relation to *another* composite-key entity is not
+supported.
+
 Accessing collections
 ---------------------
 
@@ -155,7 +188,14 @@ Mutating collections
        post = db.select(Post).get()
        post.comments.add(Comment(text="Great post!"))
        post.comments.remove(old_comment)
-       post.comments.clear()         # remove all links (many-to-many) or delete (one-to-many)
+       post.comments.clear()
+
+``add()`` needs the owner's primary key, and on a many-to-many also that of the
+added object: call ``flush()`` first if they are new.
+
+For one-to-many, ``remove()`` sets an optional reference to ``NULL`` and deletes
+an object whose reference is required.  ``clear()`` is only possible for optional
+references.  For many-to-many, both remove the links and keep the objects.
 
 Navigating ``Single`` relations
 --------------------------------
@@ -207,41 +247,18 @@ Declare which relations to eager-load alongside the main query:
 
 .. code-block:: python
 
-   posts = db.select(Post).prefetch(Post.comments, Post.author).fetch_all()
+   posts = db.select(Post).prefetch("comments", "author").fetch_all()
    for post in posts:
        # post.comments and post.author are pre-populated — zero extra SQL
-       print(post.author.name, post.comments.count())
+       print(post.author.name, len(post.comments))
 
-NextORM issues **one additional query per prefetched relation** using a
-``WHERE pk IN (...)`` batch load, then attaches the results to the parent
-objects before returning them.  The number of SQL statements is always
-``1 + len(prefetched_relations)`` regardless of the number of rows.
+NextORM loads each relation in a batch after the main query, with one query (two
+for many-to-many) however many rows there are.  Use ``len()`` on a prefetched
+collection: ``count()`` always asks the database.
 
-You can pass attribute references or attribute name strings:
-
-.. code-block:: python
-
-   posts = db.select(Post).prefetch("comments", "author").fetch_all()
-
-Multi-level prefetch
-~~~~~~~~~~~~~~~~~~~~~
-
-Chain ``prefetch()`` calls (or pass multiple relations) to load nested
-relations in one go:
-
-.. code-block:: python
-
-   # Load posts, their comments, and each comment's author
-   posts = (
-       db.select(Post)
-       .prefetch(Post.comments)
-       .prefetch(Comment.author)   # second call adds to the set
-       .fetch_all()
-   )
-
-.. note::
-   Multi-level prefetch is resolved left-to-right.  ``Comment.author`` is
-   loaded from the comment set that was populated by the first prefetch.
+Pass relation names.  A ``Set`` may also be given as the attribute
+(``Post.comments``), but a ``Single`` may not.  Only relations of the queried
+entity can be prefetched, not nested ones.
 
 Async prefetch
 ~~~~~~~~~~~~~~
@@ -327,6 +344,9 @@ Pass keyword arguments directly to the marker to override default behaviour:
            reverse_column="tag_id",  # Column pointing to Tag
            column="product_id"       # Column pointing to Product
        )
+
+Names given on either side of the relation count.  For a composite key use
+``columns=[...]`` and ``reverse_columns=[...]``.
 
 **Cascade delete behaviour**:
 

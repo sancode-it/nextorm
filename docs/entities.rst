@@ -601,6 +601,16 @@ maintenance.
    db.drop_all_tables(with_all_data=True)
    db.create_tables()    # idempotent — wraps CREATE TABLE IF NOT EXISTS
 
+Tables are created together with their indexes and unique constraints, after the
+tables they reference.
+
+Table and column names
+~~~~~~~~~~~~~~~~~~~~~~
+
+Entities and fields may use names that are reserved in SQL (``User``,
+``order``): NextORM quotes them.  Names with capitals are quoted too, so they are
+case-sensitive on PostgreSQL.  Quote such names yourself in raw SQL.
+
 **Disconnect the connection pool** (e.g. before deleting a SQLite file):
 
 .. code-block:: python
@@ -893,9 +903,10 @@ Options for relations (``Single``, ``Set``):
 **Foreign key and join table mapping**
 
 * ``column``: str | None
-    Override the database column name for the FK (Single only).
+    Override the FK column name.  On a many-to-many ``Set``, the join table
+    column holding this entity's key.
 * ``columns``: list[str] | None
-    Composite FK column names (Single only).
+    The same for a composite key.
 * ``fk_name``: str | None
     Override the foreign key constraint name (Single only).
 * ``table``: str | None
