@@ -398,8 +398,8 @@ class SingleDescriptor:
                 from nextorm._relations import fk_columns  # noqa: PLC0415
                 from nextorm.expr import RowExpr  # noqa: PLC0415
 
-                return RowExpr(fk_columns(self.ri, target), table_name)
-            return _ColumnExpr(self._fk_col, table_name)
+                return RowExpr(fk_columns(self.ri, target), table_name, relation_name=self.name)
+            return _ColumnExpr(self._fk_col, table_name, relation_name=self.name)
         # Track FK column read for per-field optimistic concurrency check.
         read_cols: set[str] | None = obj.__dict__.get("_read_cols_")
         if read_cols is not None:
@@ -513,7 +513,8 @@ class SingleDescriptor:
                         vals.append(getattr(value, fname))
                     else:
                         vals.append(value.__dict__.get(f"_{fname}_id"))
-                pk = tuple(vals)
+                # A part may be an id that is only generated on insert
+                pk = None if None in vals else tuple(vals)
             obj.__dict__[self._fk_key] = pk
         # Auto dirty-tracking: mark the FK column dirty in the active session
         # when the entity has already been persisted (_dbvals_ is set by

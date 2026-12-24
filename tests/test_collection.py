@@ -1076,14 +1076,15 @@ def test_m2m_add_with_list_of_items(m2m_db: Database) -> None:
     assert art.tags.count() == 2
 
 
-def test_add_raises_for_unsaved_owner(m2m_db: Database) -> None:
-    """add() raises RuntimeError when the owner entity has no PK (not yet saved)."""
-    with db_session:
-        tag = ColTag(label="orphan-tag")
-    art = ColArticle.__new__(ColArticle)  # bypass __init__ — no PK
+def test_add_saves_an_unsaved_owner_and_item(m2m_db: Database) -> None:
+    """add() inserts what is not stored yet, also without a session."""
+    art = ColArticle(title="Unsaved")
+    tag = ColTag(label="unsaved-tag")
     col: RelatedCollection[Any] = RelatedCollection(art, ColArticle._relations_["tags"], m2m_db)
-    with pytest.raises(RuntimeError, match="owner entity has no primary key"):
-        col.add(tag)
+    col.add(tag)
+    assert art.id is not None
+    assert tag.id is not None
+    assert col.count() == 1
 
 
 # ---------------------------------------------------------------------------

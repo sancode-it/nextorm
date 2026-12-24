@@ -1034,6 +1034,8 @@ class AsyncDatabase:
                         from nextorm.database import _get_pk_val  # noqa: PLC0415
 
                         fk_val = _get_pk_val(related_entity)
+                        # Keep it: the key of this entity may be built from it
+                        vars(entity)[f"_{ri.name}_id"] = fk_val
                 for column, value in fk_values(ri, fk_val):
                     if column in table_col_names:
                         cols_and_vals.append((column, value))
@@ -1141,6 +1143,8 @@ class AsyncDatabase:
                         from nextorm.database import _get_pk_val  # noqa: PLC0415
 
                         fk_val = _get_pk_val(related_entity)
+                        # Keep it: the key of this entity may be built from it
+                        vars(entity)[f"_{ri.name}_id"] = fk_val
                 for column, value in fk_values(ri, fk_val):
                     if column in table_col_names:
                         assignments.append((column, Param(value=value)))
@@ -1372,15 +1376,9 @@ class AsyncQuerySet[ET: Entity]:
                 # post.comments is pre-populated — no extra query fired
                 print(post.comments.count())
         """
-        names: list[str] = []
-        for attr in relation_attrs:
-            if isinstance(attr, str):
-                names.append(attr)
-            else:
-                name = getattr(attr, "name", None)
-                if name is None:
-                    raise ValueError(f"Cannot determine relation name from {attr!r}.")
-                names.append(name)
+        from nextorm._prefetch import relation_names  # noqa: PLC0415
+
+        names = relation_names(self._entity_class, relation_attrs)
         q = self._clone()
         q._prefetches = (*q._prefetches, *names)
         return q

@@ -1304,6 +1304,8 @@ class Database:
                     related_entity = entity.__dict__.get(f"_{ri.name}_obj")
                     if related_entity is not None and isinstance(related_entity, Entity):
                         fk_val = _get_pk_val(related_entity)
+                        # Keep it: the key of this entity may be built from it
+                        vars(entity)[f"_{ri.name}_id"] = fk_val
                 for column, value in fk_values(ri, fk_val):
                     if column in table_col_names:
                         cols_and_vals.append((column, value))
@@ -1428,6 +1430,8 @@ class Database:
                     related_entity = entity.__dict__.get(f"_{ri.name}_obj")
                     if related_entity is not None and isinstance(related_entity, Entity):
                         fk_val = _get_pk_val(related_entity)
+                        # Keep it: the key of this entity may be built from it
+                        vars(entity)[f"_{ri.name}_id"] = fk_val
                 for column, value in fk_values(ri, fk_val):
                     if column in table_col_names:
                         assignments.append((column, Param(value=value)))

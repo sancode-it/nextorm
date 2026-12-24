@@ -64,8 +64,7 @@ db.generate_mapping(create_tables=True)
 with db_session:
     t = Tag(name="sale")
     p = Product(name="Widget", price=9.99, sku="WGT-1")
-    db.flush()  # INSERT now: linking needs the ids of both objects
-    p.tags.add(t)
+    p.tags.add(t)  # inserts both, then links them
 # ← commit; p.id and t.id are set
 
 # Read — class-level shortcuts (no explicit db reference needed)

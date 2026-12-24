@@ -190,8 +190,8 @@ Mutating collections
        post.comments.remove(old_comment)
        post.comments.clear()
 
-``add()`` needs the owner's primary key, and on a many-to-many also that of the
-added object: call ``flush()`` first if they are new.
+``add()`` also works with objects that are not saved yet: it inserts the owner,
+the added objects and any new object they refer to before linking them.
 
 For one-to-many, ``remove()`` sets an optional reference to ``NULL`` and deletes
 an object whose reference is required.  ``clear()`` is only possible for optional
@@ -247,7 +247,7 @@ Declare which relations to eager-load alongside the main query:
 
 .. code-block:: python
 
-   posts = db.select(Post).prefetch("comments", "author").fetch_all()
+   posts = db.select(Post).prefetch(Post.comments, Post.author).fetch_all()
    for post in posts:
        # post.comments and post.author are pre-populated — zero extra SQL
        print(post.author.name, len(post.comments))
@@ -256,9 +256,13 @@ NextORM loads each relation in a batch after the main query, with one query (two
 for many-to-many) however many rows there are.  Use ``len()`` on a prefetched
 collection: ``count()`` always asks the database.
 
-Pass relation names.  A ``Set`` may also be given as the attribute
-(``Post.comments``), but a ``Single`` may not.  Only relations of the queried
-entity can be prefetched, not nested ones.
+You can pass relation attributes or their names:
+
+.. code-block:: python
+
+   posts = db.select(Post).prefetch("comments", "author").fetch_all()
+
+Only relations of the queried entity can be prefetched, not nested ones.
 
 Async prefetch
 ~~~~~~~~~~~~~~

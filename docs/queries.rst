@@ -299,7 +299,7 @@ Avoid N+1 queries by declaring which relations to eager-load:
 
 .. code-block:: python
 
-   posts = db.select(Post).prefetch("comments", "author").fetch_all()
+   posts = db.select(Post).prefetch(Post.comments, Post.author).fetch_all()
    for post in posts:
        # post.comments already loaded — no extra query
        print(post.author.name, len(post.comments))

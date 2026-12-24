@@ -661,7 +661,8 @@ class QuerySet[ET: Entity]:
         Parameters
         ----------
         \\*relation_attrs:
-            Attribute descriptors from the entity class, e.g. ``Post.tags``.
+            Relation attributes of the entity class, e.g. ``Post.tags`` or
+            ``Post.author``.
             String attribute names are also accepted.
 
         Example::
@@ -671,16 +672,9 @@ class QuerySet[ET: Entity]:
                 # post.comments is pre-populated — no extra query fired
                 print(post.comments.count())
         """
-        names: list[str] = []
-        for attr in relation_attrs:
-            if isinstance(attr, str):
-                names.append(attr)
-            else:
-                # SetDescriptor / SingleDescriptor — extract name
-                name = getattr(attr, "name", None)
-                if name is None:
-                    raise ValueError(f"Cannot determine relation name from {attr!r}.")
-                names.append(name)
+        from nextorm._prefetch import relation_names  # noqa: PLC0415
+
+        names = relation_names(self._entity_class, relation_attrs)
         q = self._clone()
         q._prefetches = (*q._prefetches, *names)
         return q

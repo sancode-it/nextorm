@@ -6,6 +6,12 @@ Changelog
 
 **Fixes:**
 
+- ``add()`` on a relation collection works with objects that are not saved yet.
+- ``prefetch()`` accepts ``Single`` attributes, such as ``Post.author``.
+- A commit no longer fails when a new object refers to another new one whose
+  composite key contains a generated id.
+- ``add()``, ``remove()``, ``clear()`` and ``drop_table()`` on a collection of an
+  ``AsyncDatabase`` raise ``TypeError``. Before, they silently did nothing.
 - Every relation operation now works when a primary key spans several columns:
   filters and comparisons, joins, ``prefetch()``, ``add()``, ``remove()``,
   ``clear()``, ``in``, cascading deletes and many-to-many relations.

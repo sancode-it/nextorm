@@ -33,6 +33,30 @@ def _norm(key: object) -> tuple[str, ...]:
     return tuple(str(value) for value in key_values(key))
 
 
+def relation_names(entity_cls: type[Entity], attrs: Sequence[object]) -> list[str]:
+    """Return the relation names given to ``prefetch()`` as names or attributes."""
+    from nextorm.expr import ColumnExpr  # noqa: PLC0415
+
+    names: list[str] = []
+    for attr in attrs:
+        if isinstance(attr, str):
+            names.append(attr)
+            continue
+        if isinstance(attr, ColumnExpr):  # a Single accessed on the class
+            name = attr.relation_name
+            if name is not None and attr.table_name != entity_cls._table_name_:
+                raise ValueError(
+                    f"Cannot prefetch {name!r} of table {attr.table_name!r}: only relations "
+                    f"of {entity_cls.__name__!r} itself can be prefetched."
+                )
+        else:
+            name = cast("str | None", getattr(attr, "name", None))
+        if name is None:
+            raise ValueError(f"Cannot determine relation name from {attr!r}.")
+        names.append(name)
+    return names
+
+
 def prefetch_plan(
     database: Any,
     entity_cls: type[Entity],

@@ -33,14 +33,23 @@ class ColumnExpr:
         cond = expr == "alice"  # BinOp(ColumnRef("name", "user"), "=", Param(value="alice"))
     """
 
-    __slots__ = ("field_name", "table_name")
+    __slots__ = ("field_name", "relation_name", "table_name")
 
     field_name: str
+    #: Name of the ``Single`` relation, when this stands for its foreign key.
+    relation_name: str | None
     table_name: str | None
 
-    def __init__(self, field_name: str, table_name: str | None = None) -> None:
+    def __init__(
+        self,
+        field_name: str,
+        table_name: str | None = None,
+        *,
+        relation_name: str | None = None,
+    ) -> None:
         self.field_name = field_name
         self.table_name = table_name
+        self.relation_name = relation_name
 
     def __repr__(self) -> str:
         if self.table_name:
@@ -155,8 +164,14 @@ class RowExpr(ColumnExpr):
 
     columns: tuple[str, ...]
 
-    def __init__(self, columns: tuple[str, ...], table_name: str | None = None) -> None:
-        super().__init__(columns[0], table_name)
+    def __init__(
+        self,
+        columns: tuple[str, ...],
+        table_name: str | None = None,
+        *,
+        relation_name: str | None = None,
+    ) -> None:
+        super().__init__(columns[0], table_name, relation_name=relation_name)
         self.columns = columns
 
     @property

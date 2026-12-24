@@ -15,6 +15,7 @@ Usage::
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable, Iterable, Iterator  # noqa: TC003
 from typing import TYPE_CHECKING, Any, cast
 
@@ -29,6 +30,7 @@ from nextorm._relations import (
     match,
     pk_columns,
 )
+from nextorm.fields import RelationKind
 
 if TYPE_CHECKING:
     from nextorm.database import Database
@@ -36,6 +38,24 @@ if TYPE_CHECKING:
     from nextorm.query import QuerySet
 
 __all__ = ["RelatedCollection"]
+
+
+def _save_new(db: Database, entity: Entity, seen: set[int] | None = None) -> None:
+    """Insert *entity* unless it is stored already, after the new ones it refers to."""
+    from nextorm.entity import Entity as _Entity  # noqa: PLC0415
+
+    seen = set() if seen is None else seen
+    if "_dbvals_" in vars(entity) or id(entity) in seen:
+        return
+    seen.add(id(entity))
+    for name, ri in type(entity)._relations_.items():
+        related: object = vars(entity).get(f"_{name}_obj")
+        if ri.spec.kind == RelationKind.SINGLE and isinstance(related, _Entity):
+            _save_new(db, related, seen)
+            if "_dbvals_" not in vars(entity):
+                setattr(entity, name, related)  # its key may only exist now
+    if "_dbvals_" not in vars(entity):  # a lifecycle hook may have saved it
+        db.save(entity)
 
 
 class RelatedCollection[ET: Entity]:
@@ -84,6 +104,17 @@ class RelatedCollection[ET: Entity]:
                 "Load it via db.select(...).fetch_all() first."
             )
         return self._db
+
+    def _require_writable_db(self) -> Database:
+        """Return the database for a change, which has to be a synchronous one."""
+        db = self._require_db()
+        if inspect.iscoroutinefunction(db._execute_dml):
+            raise TypeError(
+                f"Cannot change related collection '{self._ri.name}' of an AsyncDatabase: "
+                "this is not supported yet. For one-to-many, set the reference on the "
+                "related entity and save it with asave()."
+            )
+        return db
 
     def _owner_pk(self) -> Any:
         from nextorm.database import _get_pk_val  # noqa: PLC0415
@@ -345,6 +376,9 @@ class RelatedCollection[ET: Entity]:
 
         For M2M: inserts rows into the join table.
         For O2M: updates the FK column on each item.
+
+        The owner and the items need not be saved yet: they are inserted first,
+        together with any new entity they refer to.
         """
         # Flatten items: accept both individual args and iterables
         flat_items: list[ET] = []
@@ -354,13 +388,12 @@ class RelatedCollection[ET: Entity]:
             else:
                 flat_items.append(cast("ET", item))
 
-        db = self._require_db()
+        db = self._require_writable_db()
+        _save_new(db, self._owner)
+        if self._is_m2m():
+            for item in flat_items:
+                _save_new(db, item)
         owner_pk = self._owner_pk()
-        if owner_pk is None:
-            raise RuntimeError(
-                f"Cannot add to '{self._ri.name}': owner entity has no primary key. "
-                "Save or flush the owner first."
-            )
 
         if self._is_m2m():
             layout = self._join_table()
@@ -384,7 +417,10 @@ class RelatedCollection[ET: Entity]:
                 raise RuntimeError(f"Cannot add to {self._ri.name}: no Single back-reference found.")
             for item in flat_items:
                 setattr(item, back_ref.name, self._owner)
-                db.save(item)
+                if "_dbvals_" in vars(item):
+                    db.save(item)
+                else:
+                    _save_new(db, item)
 
         self._invalidate()
 
@@ -407,7 +443,7 @@ class RelatedCollection[ET: Entity]:
             else:
                 flat_items.append(cast("ET", item))
 
-        db = self._require_db()
+        db = self._require_writable_db()
         owner_pk = self._owner_pk()
 
         if self._is_m2m():
@@ -449,7 +485,7 @@ class RelatedCollection[ET: Entity]:
 
     def clear(self) -> None:
         """Remove all items from this collection."""
-        db = self._require_db()
+        db = self._require_writable_db()
         owner_pk = self._owner_pk()
 
         if self._is_m2m():
@@ -508,7 +544,7 @@ class RelatedCollection[ET: Entity]:
                 f"Relation {self._ri.name} is one-to-many. "
                 f"Use {self._resolve_target().__name__}.drop_table() instead."
             )
-        db = self._require_db()
+        db = self._require_writable_db()
         db.drop_table(self._join_table().name, if_exists=True, with_all_data=with_all_data)
 
     def create(self, **kwargs: Any) -> ET:
