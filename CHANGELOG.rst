@@ -14,8 +14,15 @@ Changelog
 - ``prefetch()`` accepts ``Single`` attributes, such as ``Post.author``.
 - A commit no longer fails when a new object refers to another new one whose
   composite key contains a generated id.
-- ``add()``, ``remove()``, ``clear()`` and ``drop_table()`` on a collection of an
-  ``AsyncDatabase`` raise ``TypeError``. Before, they silently did nothing.
+- Relation collections work with ``AsyncDatabase``, through the new ``aadd()``,
+  ``aremove()``, ``aclear()``, ``acreate()``, ``aload()``, ``acount()``,
+  ``ais_empty()``, ``acontains()`` and ``adrop_table()``; the query methods return
+  an ``AsyncQuerySet``. Calling the sync counterparts raises ``TypeError``.
+  Before, changes were silently lost, reads failed, and ``in`` on a many-to-many
+  could answer ``True`` for any object.
+- ``AsyncDatabase.adelete_instance()`` inside a ``db_session`` no longer inserts
+  the deleted row again when the session ends.
+- ``collection.create()`` works for a required one-to-many reference.
 - Every relation operation now works when a primary key spans several columns:
   filters and comparisons, joins, ``prefetch()``, ``add()``, ``remove()``,
   ``clear()``, ``in``, cascading deletes and many-to-many relations.

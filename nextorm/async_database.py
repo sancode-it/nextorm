@@ -715,6 +715,14 @@ class AsyncDatabase:
             else:
                 vars(entity).pop(f"_{fname}_id", None)
         entity.after_delete()
+        # Clearing the key marked the entity as changed: a session must not
+        # write it again
+        from nextorm.session import _get_session_stack  # noqa: PLC0415
+
+        cache = _get_session_stack().current
+        if cache is not None:
+            cache.remove(entity, pk_val)
+            cache.unschedule_save(entity)
 
     # ------------------------------------------------------------------
     # Transactions

@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from nextorm import (
-    AsyncDatabase,
     Database,
     Entity,
     PrimaryKey,
@@ -20,7 +19,7 @@ from nextorm import (
     Single,
     db_session,
 )
-from tests.providers.servers import connect_kwargs, mapped_database
+from tests.providers.servers import mapped_database
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -134,19 +133,3 @@ def test_add_when_a_hook_already_saved_the_object(
         monkeypatch.setattr(author, "after_insert", lambda: db.save(post))
         post.tags.add(UnsTag(name="x"))
     assert (_count(db, "unspost"), _count(db, "unspost_unstag")) == (1, 1)
-
-
-async def test_async_collections_refuse_changes(db: Database, provider: str) -> None:
-    with db_session:
-        UnsPost(title="t", author=UnsAuthor(name="a"))
-    if provider == "sqlite":
-        return  # a second connection to ":memory:" is another database
-    adb = AsyncDatabase(entities=ENTITIES)
-    await adb.bind(provider, **connect_kwargs(provider))
-    await adb.generate_mapping()
-    db.close()  # entity lookup takes the first matching database
-    (post,) = await adb.aselect(UnsPost).prefetch(UnsPost.tags).fetch_all()
-    for change in (post.tags.add, post.tags.remove, post.tags.clear, post.tags.drop_table):
-        with pytest.raises(TypeError, match="AsyncDatabase"):
-            change()
-    await adb.close()

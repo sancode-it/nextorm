@@ -111,6 +111,46 @@ Just like the sync API, you can skip the explicit ``db`` reference:
    # Primary key subscript works for sync sessions; use aget for async:
    post = await Post.aget(id=1)
 
+Relation collections
+--------------------
+
+With an ``AsyncDatabase``, whatever touches the database has an ``a``-prefixed
+coroutine.  Calling the sync method raises ``TypeError``:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Sync
+     - Async
+   * - ``add()``, ``remove()``, ``clear()``, ``create()``
+     - ``aadd()``, ``aremove()``, ``aclear()``, ``acreate()``
+   * - ``load()``, ``count()``, ``is_empty()``
+     - ``aload()``, ``acount()``, ``ais_empty()``
+   * - ``item in collection``
+     - ``await collection.acontains(item)``
+   * - ``drop_table()``
+     - ``adrop_table()``
+
+.. code-block:: python
+
+   async with db_session:
+       await post.tags.aadd(Tag(name="new"))
+       comment = await post.comments.acreate(text="Nice")
+       for tag in await post.tags.aload():
+           print(tag.name)
+
+Iteration, ``len()``, ``in`` and ``copy()`` work on a collection that is already
+loaded, by ``aload()`` or ``prefetch()``.  A change to the collection unloads it.
+``filter()``, ``where()``, ``select()``, ``order_by()``, ``page()`` and
+``random()`` return an :class:`~nextorm.async_database.AsyncQuerySet`.
+
+.. note::
+
+   ``aremove()`` deletes an item whose reference is required, using
+   ``adelete_instance()``.  Unlike ``delete_instance()``, that leaves the cascade
+   to the database, and SQLite does not enforce foreign keys here: objects
+   referring to the deleted item remain.
+
 Async sessions
 --------------
 

@@ -31,8 +31,10 @@ from nextorm._relations import (
     pk_columns,
 )
 from nextorm.fields import RelationKind
+from nextorm.sql.nodes import BinOp, Delete, Insert, Literal, Param, Select, Star, Update
 
 if TYPE_CHECKING:
+    from nextorm.async_database import AsyncDatabase
     from nextorm.database import Database
     from nextorm.entity import Entity, RelationInfo
     from nextorm.query import QuerySet
@@ -40,20 +42,59 @@ if TYPE_CHECKING:
 __all__ = ["RelatedCollection"]
 
 
-def _save_new(db: Database, entity: Entity, seen: set[int] | None = None) -> None:
-    """Insert *entity* unless it is stored already, after the new ones it refers to."""
-    from nextorm.entity import Entity as _Entity  # noqa: PLC0415
+def _key_of(entity: object) -> Any:
+    """Return the primary-key value of *entity*."""
+    from nextorm.database import _get_pk_val  # noqa: PLC0415
 
+    return _get_pk_val(cast("Entity", entity))
+
+
+def _flatten[ET: Entity](items: tuple[ET | Iterable[ET], ...]) -> list[ET]:
+    """Accept both individual items and lists or tuples of items."""
+    flat: list[ET] = []
+    for item in items:
+        if isinstance(item, (list, tuple)):
+            flat.extend(cast("Iterable[ET]", item))
+        else:
+            flat.append(cast("ET", item))
+    return flat
+
+
+async def _asave_new(db: AsyncDatabase, entity: Entity, seen: set[int] | None = None) -> None:
+    """Async counterpart of :func:`_save_new`."""
     seen = set() if seen is None else seen
     if "_dbvals_" in vars(entity) or id(entity) in seen:
         return
     seen.add(id(entity))
+    for name, related in _referred(entity):
+        await _asave_new(db, related, seen)
+        setattr(entity, name, related)  # its key may only exist now
+    # Unlike with _save_new(), no synchronous lifecycle hook can have saved it
+    await db.asave(entity)
+
+
+def _referred(entity: Entity) -> list[tuple[str, Entity]]:
+    """Return the entities assigned to the to-one relations of *entity*."""
+    from nextorm.entity import Entity as _Entity  # noqa: PLC0415
+
+    found: list[tuple[str, Entity]] = []
     for name, ri in type(entity)._relations_.items():
         related: object = vars(entity).get(f"_{name}_obj")
         if ri.spec.kind == RelationKind.SINGLE and isinstance(related, _Entity):
-            _save_new(db, related, seen)
-            if "_dbvals_" not in vars(entity):
-                setattr(entity, name, related)  # its key may only exist now
+            found.append((name, related))
+    return found
+
+
+def _save_new(db: Database, entity: Entity, seen: set[int] | None = None) -> None:
+    """Insert *entity* unless it is stored already, after the new ones it refers to."""
+    seen = set() if seen is None else seen
+    if "_dbvals_" in vars(entity) or id(entity) in seen:
+        return
+    seen.add(id(entity))
+    for name, related in _referred(entity):
+        _save_new(db, related, seen)
+        if "_dbvals_" not in vars(entity):
+            setattr(entity, name, related)  # its key may only exist now
     if "_dbvals_" not in vars(entity):  # a lifecycle hook may have saved it
         db.save(entity)
 
@@ -105,16 +146,33 @@ class RelatedCollection[ET: Entity]:
             )
         return self._db
 
-    def _require_writable_db(self) -> Database:
-        """Return the database for a change, which has to be a synchronous one."""
+    def _is_async(self) -> bool:
+        return inspect.iscoroutinefunction(getattr(self._db, "_execute_dml", None))
+
+    def _require_sync_db(self, instead: str) -> Database:
+        """Return the database, rejecting an async one in favour of *instead*."""
         db = self._require_db()
-        if inspect.iscoroutinefunction(db._execute_dml):
+        if self._is_async():
             raise TypeError(
-                f"Cannot change related collection '{self._ri.name}' of an AsyncDatabase: "
-                "this is not supported yet. For one-to-many, set the reference on the "
-                "related entity and save it with asave()."
+                f"Related collection '{self._ri.name}' belongs to an AsyncDatabase: "
+                f"use 'await ....{instead}' instead."
             )
         return db
+
+    def _require_async_db(self, instead: str) -> AsyncDatabase:
+        """Return the database, rejecting a sync one in favour of *instead*."""
+        db = self._require_db()
+        if not self._is_async():
+            raise TypeError(
+                f"Related collection '{self._ri.name}' belongs to a Database: "
+                f"use '{instead}' instead."
+            )
+        return cast("AsyncDatabase", db)
+
+    def _has_key(self) -> bool:
+        """Tell whether the owner has a complete primary key, so can have relations."""
+        pk = self._owner_pk()
+        return pk is not None and None not in key_values(pk)
 
     def _owner_pk(self) -> Any:
         from nextorm.database import _get_pk_val  # noqa: PLC0415
@@ -154,10 +212,19 @@ class RelatedCollection[ET: Entity]:
         return back_single(type(self._owner), self._ri, self._resolve_target())
 
     def _build_queryset(self) -> QuerySet[ET]:
-        """Return a :class:`~nextorm.query.QuerySet` scoped to this collection."""
+        """Return a query set scoped to this collection.
+
+        With an ``AsyncDatabase`` it is an
+        :class:`~nextorm.async_database.AsyncQuerySet`, which has the same
+        methods to narrow it and awaitable ones to run it.
+        """
         db = self._require_db()
         target_cls = self._resolve_target()
-        qs: QuerySet[ET] = db.select(target_cls)  # type: ignore[arg-type]
+        select: Any = cast("AsyncDatabase", db).aselect if self._is_async() else db.select
+        qs: QuerySet[ET] = select(target_cls)
+        if not self._has_key():
+            # "= NULL" would match the rows that refer to nothing
+            return qs.filter(BinOp(Literal(1), "=", Literal(0)))
 
         if self._is_m2m():
             # SELECT target.* FROM target JOIN <join> ON target.<pk> = <join>.<target>
@@ -186,8 +253,9 @@ class RelatedCollection[ET: Entity]:
     def _ensure_loaded(self) -> list[ET]:
         """Load all items into the cache and return it."""
         if self._cache is None:
-            if self._owner_pk() is None:
+            if not self._has_key():
                 return []
+            self._require_sync_db("aload()")
             self._cache = self._build_queryset().fetch_all()
         return self._cache
 
@@ -208,49 +276,55 @@ class RelatedCollection[ET: Entity]:
         return self.count() if self._cache is None else len(self._cache)
 
     def __contains__(self, item: object) -> bool:
-        target_cls = self._resolve_target()
-        if not isinstance(item, target_cls):
+        if not isinstance(item, self._resolve_target()):
             return False
-        from nextorm.database import _get_pk_val  # noqa: PLC0415
-
-        pk = _get_pk_val(item)
-        if pk is None:
+        pk = _key_of(item)
+        if pk is None or not self._has_key():
             return False
+        if self._is_async():
+            if self._cache is not None:
+                return any(_key_of(loaded) == pk for loaded in self._cache)
+            self._require_sync_db("acontains()")
 
         if self._is_m2m():
-            layout = self._join_table()
             db = self._require_db()
-
-            from nextorm.sql.nodes import BinOp, Select, Star  # noqa: PLC0415
-
-            stmt = Select(
-                columns=(Star(),),
-                from_table=layout.name,
-                where=BinOp(
-                    match(layout.owner_columns, self._owner_pk()),
-                    "AND",
-                    match(layout.target_columns, pk),
-                ),
-                limit=1,
-            )
             assert db._builder is not None
-            sql, params = db._builder.render(stmt)
+            sql, params = db._builder.render(self._link_exists(pk))
             return bool(db._execute(sql, params))
 
         # Check whether the FK on target points to our owner
         back_ref = self._back_ref()
         if back_ref is None:
             return False
-        stored = item.__dict__.get(f"_{back_ref.name}_id")
+        stored = vars(item).get(f"_{back_ref.name}_id")
         if stored is None:
-            stored = item.__dict__.get(f"_{back_ref.name}_obj")
+            stored = vars(item).get(f"_{back_ref.name}_obj")
         if stored is None:
             return False
         from nextorm.entity import Entity as _Entity  # noqa: PLC0415
 
         if isinstance(stored, _Entity):
-            stored = _get_pk_val(stored)
+            stored = _key_of(stored)
         return bool(stored == self._owner_pk())
+
+    async def acontains(self, item: object) -> bool:
+        """Async counterpart of ``item in collection``."""
+        db = self._require_async_db("item in collection")
+        if not isinstance(item, self._resolve_target()):
+            return False
+        pk = _key_of(item)
+        if pk is None or not self._has_key():
+            return False
+        if self._is_m2m():
+            assert db._builder is not None
+            sql, params = db._builder.render(self._link_exists(pk))
+            return bool(await db._execute(sql, params))
+        # Ask the database, as the item may have changed since it was loaded
+        from nextorm._relations import match as _match  # noqa: PLC0415
+
+        columns = pk_columns(self._resolve_target())
+        query: Any = self._build_queryset().filter(_match(columns, pk, type(item)._table_name_))
+        return bool(await query.exists())
 
     # ------------------------------------------------------------------
     # Query methods
@@ -258,13 +332,29 @@ class RelatedCollection[ET: Entity]:
 
     def count(self) -> int:
         """Return the number of items without loading them."""
-        if self._owner_pk() is None:
+        if not self._has_key():
             return 0
+        self._require_sync_db("acount()")
         return self._build_queryset().count()
+
+    async def acount(self) -> int:
+        """Async counterpart of :meth:`count`."""
+        self._require_async_db("count()")
+        if not self._has_key():
+            return 0
+        query: Any = self._build_queryset()
+        return cast("int", await query.count())
 
     def is_empty(self) -> bool:
         """Return ``True`` if the collection has no items."""
+        self._require_sync_db("ais_empty()")
         return not self._build_queryset().exists()
+
+    async def ais_empty(self) -> bool:
+        """Async counterpart of :meth:`is_empty`."""
+        self._require_async_db("is_empty()")
+        query: Any = self._build_queryset()
+        return not await query.exists()
 
     def copy(self) -> set[ET]:
         """Return a plain Python ``set`` of all loaded items."""
@@ -273,6 +363,19 @@ class RelatedCollection[ET: Entity]:
     def load(self) -> list[ET]:
         """Eagerly load all items and return them as a list."""
         return self._ensure_loaded()
+
+    async def aload(self) -> list[ET]:
+        """Async counterpart of :meth:`load`.
+
+        Afterwards the collection can be iterated, and ``len()`` and ``in`` work.
+        """
+        self._require_async_db("load()")
+        if self._cache is None:
+            if not self._has_key():
+                return []
+            query: Any = self._build_queryset()
+            self._cache = cast("list[ET]", await query.fetch_all())
+        return self._cache
 
     def filter(self, *conditions: Any, **kwargs: Any) -> QuerySet[ET]:
         """Return a filtered :class:`~nextorm.query.QuerySet` for this collection.
@@ -380,47 +483,43 @@ class RelatedCollection[ET: Entity]:
         The owner and the items need not be saved yet: they are inserted first,
         together with any new entity they refer to.
         """
-        # Flatten items: accept both individual args and iterables
-        flat_items: list[ET] = []
-        for item in items:
-            if isinstance(item, (list, tuple)):
-                flat_items.extend(cast("Iterable[ET]", item))
-            else:
-                flat_items.append(cast("ET", item))
-
-        db = self._require_writable_db()
+        flat_items = _flatten(items)
+        db = self._require_sync_db("aadd()")
         _save_new(db, self._owner)
         if self._is_m2m():
             for item in flat_items:
                 _save_new(db, item)
-        owner_pk = self._owner_pk()
-
-        if self._is_m2m():
-            layout = self._join_table()
-
-            from nextorm.database import _get_pk_val as _gpv  # noqa: PLC0415
-            from nextorm.sql.nodes import Insert, Param  # noqa: PLC0415
-
-            assert db._builder is not None
-            for item in flat_items:
-                values = (*key_values(owner_pk), *key_values(_gpv(item)))
-                stmt = Insert(
-                    table=layout.name,
-                    columns=(*layout.owner_columns, *layout.target_columns),
-                    values=tuple(Param(value=v) for v in values),
-                )
-                sql, params = db._builder.render(stmt)
+            for sql, params in self._link_statements(flat_items):
                 db._execute_dml(sql, params)
         else:
-            back_ref = self._back_ref()
-            if back_ref is None:
-                raise RuntimeError(f"Cannot add to {self._ri.name}: no Single back-reference found.")
+            back_ref = self._back_ref_to("add to")
             for item in flat_items:
                 setattr(item, back_ref.name, self._owner)
                 if "_dbvals_" in vars(item):
                     db.save(item)
                 else:
                     _save_new(db, item)
+
+        self._invalidate()
+
+    async def aadd(self, *items: ET | Iterable[ET]) -> None:
+        """Async counterpart of :meth:`add`."""
+        flat_items = _flatten(items)
+        db = self._require_async_db("add()")
+        await _asave_new(db, self._owner)
+        if self._is_m2m():
+            for item in flat_items:
+                await _asave_new(db, item)
+            for sql, params in self._link_statements(flat_items):
+                await db._execute_dml(sql, params)
+        else:
+            back_ref = self._back_ref_to("add to")
+            for item in flat_items:
+                setattr(item, back_ref.name, self._owner)
+                if "_dbvals_" in vars(item):
+                    await db.asave(item)
+                else:
+                    await _asave_new(db, item)
 
         self._invalidate()
 
@@ -433,48 +532,20 @@ class RelatedCollection[ET: Entity]:
             collection.remove([item1, item2])  # List or other iterable of items
 
         For M2M: deletes rows from the join table.
-        For O2M: sets the FK column to NULL (requires nullable FK).
+        For O2M: sets an optional reference to NULL, and deletes an item whose
+        reference is required.
         """
-        # Flatten items: accept both individual args and iterables
-        flat_items: list[ET] = []
-        for item in items:
-            if isinstance(item, (list, tuple)):
-                flat_items.extend(cast("Iterable[ET]", item))
-            else:
-                flat_items.append(cast("ET", item))
-
-        db = self._require_writable_db()
-        owner_pk = self._owner_pk()
-
+        flat_items = _flatten(items)
+        db = self._require_sync_db("aremove()")
+        if not self._has_key():
+            return  # an unsaved owner has nothing to remove
         if self._is_m2m():
-            layout = self._join_table()
-
-            from nextorm.database import _get_pk_val as _gpv  # noqa: PLC0415
-            from nextorm.sql.nodes import BinOp, Delete  # noqa: PLC0415
-
-            assert db._builder is not None
-            for item in flat_items:
-                stmt = Delete(
-                    table=layout.name,
-                    where=BinOp(
-                        match(layout.owner_columns, owner_pk),
-                        "AND",
-                        match(layout.target_columns, _gpv(item)),
-                    ),
-                )
-                sql, params = db._builder.render(stmt)
+            for sql, params in self._unlink_statements(flat_items):
                 db._execute_dml(sql, params)
         else:
-            # Find any Single back-reference (nullable or not) on the target
-            back_ref = self._back_ref()
-            if back_ref is None:
-                raise RuntimeError(
-                    f"Cannot remove from {self._ri.name}: no Single "
-                    "back-reference found on the target entity."
-                )
+            back_ref = self._back_ref_to("remove from")
             for item in flat_items:
                 if back_ref.spec.nullable:
-                    # Nullable FK: set to NULL
                     setattr(item, back_ref.name, None)
                     db.save(item)
                 else:
@@ -483,40 +554,123 @@ class RelatedCollection[ET: Entity]:
 
         self._invalidate()
 
+    async def aremove(self, *items: ET | Iterable[ET]) -> None:
+        """Async counterpart of :meth:`remove`.
+
+        An item with a required reference is deleted by
+        :meth:`~nextorm.async_database.AsyncDatabase.adelete_instance`.
+        """
+        flat_items = _flatten(items)
+        db = self._require_async_db("remove()")
+        if not self._has_key():
+            return
+        if self._is_m2m():
+            for sql, params in self._unlink_statements(flat_items):
+                await db._execute_dml(sql, params)
+        else:
+            back_ref = self._back_ref_to("remove from")
+            for item in flat_items:
+                if back_ref.spec.nullable:
+                    setattr(item, back_ref.name, None)
+                    await db.asave(item)
+                else:
+                    await db.adelete_instance(item)
+
+        self._invalidate()
+
     def clear(self) -> None:
         """Remove all items from this collection."""
-        db = self._require_writable_db()
-        owner_pk = self._owner_pk()
+        db = self._require_sync_db("aclear()")
+        if self._has_key():
+            db._execute_dml(*self._clear_statement())
+        self._invalidate()
 
+    async def aclear(self) -> None:
+        """Async counterpart of :meth:`clear`."""
+        db = self._require_async_db("clear()")
+        if self._has_key():
+            await db._execute_dml(*self._clear_statement())
+        self._invalidate()
+
+    # ------------------------------------------------------------------
+    # Statements shared by the sync and async methods
+    # ------------------------------------------------------------------
+
+    def _back_ref_to(self, action: str) -> RelationInfo:
+        back_ref = self._back_ref()
+        if back_ref is None:
+            raise RuntimeError(
+                f"Cannot {action} {self._ri.name}: no Single back-reference found "
+                "on the target entity."
+            )
+        return back_ref
+
+    def _link_exists(self, pk: object) -> Select:
+        layout = self._join_table()
+        return Select(
+            columns=(Star(),),
+            from_table=layout.name,
+            where=BinOp(
+                match(layout.owner_columns, self._owner_pk()),
+                "AND",
+                match(layout.target_columns, pk),
+            ),
+            limit=1,
+        )
+
+    def _link_statements(self, items: list[ET]) -> list[tuple[str, list[Any]]]:
+        layout = self._join_table()
+        builder = self._require_db()._builder
+        assert builder is not None
+        owner = key_values(self._owner_pk())
+        return [
+            builder.render(
+                Insert(
+                    table=layout.name,
+                    columns=(*layout.owner_columns, *layout.target_columns),
+                    values=tuple(Param(value=v) for v in (*owner, *key_values(_key_of(item)))),
+                )
+            )
+            for item in items
+        ]
+
+    def _unlink_statements(self, items: list[ET]) -> list[tuple[str, list[Any]]]:
+        layout = self._join_table()
+        builder = self._require_db()._builder
+        assert builder is not None
+        owner = match(layout.owner_columns, self._owner_pk())
+        return [
+            builder.render(
+                Delete(
+                    table=layout.name,
+                    where=BinOp(owner, "AND", match(layout.target_columns, _key_of(item))),
+                )
+            )
+            for item in items
+        ]
+
+    def _clear_statement(self) -> tuple[str, list[Any]]:
+        builder = self._require_db()._builder
+        assert builder is not None
+        owner_pk = self._owner_pk()
         if self._is_m2m():
             layout = self._join_table()
-            from nextorm.sql.nodes import Delete  # noqa: PLC0415
-
-            assert db._builder is not None
-            stmt = Delete(table=layout.name, where=match(layout.owner_columns, owner_pk))
-            sql, params = db._builder.render(stmt)
-            db._execute_dml(sql, params)
-        else:
-            target_cls = self._resolve_target()
-            back_ref = self._back_ref()
-            if back_ref is None or not back_ref.spec.nullable:
-                raise RuntimeError(
-                    f"Cannot clear {self._ri.name}: no nullable Single "
-                    "back-reference found. Declare Single[...| None] on the target."
-                )
-            columns = fk_columns(back_ref, type(self._owner))
-            from nextorm.sql.nodes import Literal, Update  # noqa: PLC0415
-
-            assert db._builder is not None
-            stmt_u = Update(
-                table=target_cls._table_name_,
+            where = match(layout.owner_columns, owner_pk)
+            return builder.render(Delete(table=layout.name, where=where))
+        back_ref = self._back_ref()
+        if back_ref is None or not back_ref.spec.nullable:
+            raise RuntimeError(
+                f"Cannot clear {self._ri.name}: no nullable Single "
+                "back-reference found. Declare Single[...| None] on the target."
+            )
+        columns = fk_columns(back_ref, type(self._owner))
+        return builder.render(
+            Update(
+                table=self._resolve_target()._table_name_,
                 assignments=tuple((column, Literal(None)) for column in columns),
                 where=match(columns, owner_pk),
             )
-            sql, params = db._builder.render(stmt_u)
-            db._execute_dml(sql, params)
-
-        self._invalidate()
+        )
 
     def drop_table(self, *, with_all_data: bool = False) -> None:
         """Drop the join table associated with this M2M collection.
@@ -538,28 +692,40 @@ class RelatedCollection[ET: Entity]:
             # For a many-to-many relation like: items = Set[OrderItem](...)
             order.items.drop_table(with_all_data=True)
         """
+        db = self._require_sync_db("adrop_table()")
+        self._require_join_table()
+        db.drop_table(self._join_table().name, if_exists=True, with_all_data=with_all_data)
+
+    async def adrop_table(self, *, with_all_data: bool = False) -> None:
+        """Async counterpart of :meth:`drop_table`."""
+        db = self._require_async_db("drop_table()")
+        self._require_join_table()
+        await db.drop_table(self._join_table().name, if_exists=True, with_all_data=with_all_data)
+
+    def _require_join_table(self) -> None:
         if not self._is_m2m():
             raise RuntimeError(
                 f"drop_table() is only valid for many-to-many relations. "
                 f"Relation {self._ri.name} is one-to-many. "
                 f"Use {self._resolve_target().__name__}.drop_table() instead."
             )
-        db = self._require_writable_db()
-        db.drop_table(self._join_table().name, if_exists=True, with_all_data=with_all_data)
 
     def create(self, **kwargs: Any) -> ET:
-        """Create a related entity and immediately link it to this collection.
+        """Create a related entity, save it and link it to this collection.
 
-        The entity is saved to the database first (to obtain a primary key),
-        then linked via :meth:`add`.  Returns the newly created entity.
+        Takes the attributes of the new entity, without the reference back to
+        the owner of this collection.
         """
-        db = self._require_db()
-        target_cls = self._resolve_target()
-        item: ET = cast("ET", target_cls(**kwargs))
-        # Save the item first so it gets a primary key (required for M2M join inserts
-        # and for O2M where add() will UPDATE the FK column).
-        db.save(item)
-        self.add(item)
+        self._require_sync_db("acreate()")
+        item: ET = cast("ET", self._resolve_target()(**kwargs))
+        self.add(item)  # saves it, after setting the reference to the owner
+        return item
+
+    async def acreate(self, **kwargs: Any) -> ET:
+        """Async counterpart of :meth:`create`."""
+        self._require_async_db("create()")
+        item: ET = cast("ET", self._resolve_target()(**kwargs))
+        await self.aadd(item)
         return item
 
     # ------------------------------------------------------------------

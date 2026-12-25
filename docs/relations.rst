@@ -193,6 +193,9 @@ Mutating collections
 ``add()`` also works with objects that are not saved yet: it inserts the owner,
 the added objects and any new object they refer to before linking them.
 
+With an ``AsyncDatabase`` use ``aadd()``, ``aremove()`` and the other coroutines
+described in :doc:`async`.
+
 For one-to-many, ``remove()`` sets an optional reference to ``NULL`` and deletes
 an object whose reference is required.  ``clear()`` is only possible for optional
 references.  For many-to-many, both remove the links and keep the objects.
