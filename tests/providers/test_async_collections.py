@@ -262,3 +262,74 @@ async def test_async_calls_on_a_sync_database_name_the_sync_one() -> None:
         with pytest.raises(TypeError, match="belongs to a Database"):
             await call()
     db.close()
+
+
+class AcNode(Entity):
+    """A tree whose data may, wrongly, run in a circle."""
+
+    label: Req[str] = Req()
+    parent: Single[AcNode] = Single(nullable=True, reverse="children", cascade_delete=True)
+    children: Set[AcNode] = Set(reverse="parent")
+
+
+class AcBlog(Entity):
+    """Holds the key of the one-to-one."""
+
+    post: Single[AcPost] = Single(reverse="blog")
+    deleted: list[int] = []  # noqa: RUF012 -- filled by the hook
+
+    def before_delete(self) -> None:
+        AcBlog.deleted.append(self.id)
+
+
+class AcPost(Entity):
+    blog: Single[AcBlog] = Single(reverse="post", cascade_delete=True)
+
+
+async def _cascade_db(entities: list[type[Entity]]) -> AsyncDatabase:
+    database = AsyncDatabase(entities=entities)
+    await database.bind("sqlite", ":memory:")
+    await database.generate_mapping(create_tables=True)
+    return database
+
+
+async def test_delete_cascades_and_runs_hooks(db: AsyncDatabase) -> None:
+    async with db_session:
+        order = _order()
+        await order.items.acreate(name="a")
+        await order.tags.acreate(name="x")
+        await order.notes.acreate()
+    async with db_session:
+        await db.adelete_instance(await _loaded(db))
+    counts = [await _count(db, t) for t in ("acorder", "acitem", "acorder_actag", "acnote")]
+    assert counts == [0, 0, 0, 1]
+    (note,) = await db.aselect(AcNote).fetch_all()
+    assert note.order is None
+
+
+async def test_delete_in_a_circle() -> None:
+    database = await _cascade_db([AcNode])
+    async with db_session:
+        first = AcNode(label="a")
+        await database.aflush()
+        second = AcNode(label="b", parent=first)
+        await database.aflush()
+        first.parent = second
+    async with db_session:
+        await database.adelete_instance((await database.aselect(AcNode).fetch_all())[0])
+    assert await _count(database, "acnode") == 0
+    await database.close()
+
+
+async def test_delete_one_to_one_from_the_side_without_the_key() -> None:
+    database = await _cascade_db([AcBlog, AcPost])
+    assert "post_id" in database._schema["acblog"].column_names()
+    AcBlog.deleted.clear()
+    async with db_session:
+        AcBlog(post=AcPost())
+    async with db_session:
+        (post,) = await database.aselect(AcPost).fetch_all()
+        await database.adelete_instance(post)
+    assert AcBlog.deleted == [1]
+    assert await _count(database, "acblog") == 0
+    await database.close()

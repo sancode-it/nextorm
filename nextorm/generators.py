@@ -502,10 +502,8 @@ def _decompile_condition(
         if op in (
             "POP_JUMP_IF_FALSE",
             "POP_JUMP_FORWARD_IF_FALSE",
-            "POP_JUMP_IF_NONE",
-            "POP_JUMP_IF_NOT_NONE",
         ):
-            # AND condition opener: if false/None, skip this AND group.
+            # AND condition opener: if false, skip this AND group.
             if stack:  # pragma: no cover
                 item = pop()
                 if item.kind == "node":
@@ -516,6 +514,10 @@ def _decompile_condition(
         if op in (
             "POP_JUMP_IF_TRUE",
             "POP_JUMP_FORWARD_IF_TRUE",
+            # "x is None" and "x is not None" have no comparison instruction:
+            # the test is part of the jump, which is taken when it holds
+            "POP_JUMP_IF_NONE",
+            "POP_JUMP_IF_NOT_NONE",
         ):
             # In Python 3.13 generator filters, POP_JUMP_IF_TRUE is used for both
             # AND steps ("if true, proceed to next condition") and OR triggers
@@ -532,7 +534,10 @@ def _decompile_condition(
             # JUMP_BACKWARD, so we skip over NOT_TAKEN before checking.
             if stack:  # pragma: no cover
                 item = pop()
-                if item.kind == "node":
+                if op.endswith("NONE"):
+                    sql_op = "IS NOT" if op.endswith("NOT_NONE") else "IS"
+                    and_nodes.append(BinOp(to_node(item), sql_op, Literal(value=None)))
+                elif item.kind == "node":
                     and_nodes.append(item.value)
             j = i + 1
             while j < len(instructions) and instructions[j].opname == "NOT_TAKEN":

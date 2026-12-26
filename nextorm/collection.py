@@ -555,11 +555,7 @@ class RelatedCollection[ET: Entity]:
         self._invalidate()
 
     async def aremove(self, *items: ET | Iterable[ET]) -> None:
-        """Async counterpart of :meth:`remove`.
-
-        An item with a required reference is deleted by
-        :meth:`~nextorm.async_database.AsyncDatabase.adelete_instance`.
-        """
+        """Async counterpart of :meth:`remove`."""
         flat_items = _flatten(items)
         db = self._require_async_db("remove()")
         if not self._has_key():

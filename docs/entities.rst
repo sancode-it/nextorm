@@ -604,13 +604,6 @@ maintenance.
 Tables are created together with their indexes and unique constraints, after the
 tables they reference.
 
-Table and column names
-~~~~~~~~~~~~~~~~~~~~~~
-
-Entities and fields may use names that are reserved in SQL (``User``,
-``order``): NextORM quotes them.  Names with capitals are quoted too, so they are
-case-sensitive on PostgreSQL.  Quote such names yourself in raw SQL.
-
 **Disconnect the connection pool** (e.g. before deleting a SQLite file):
 
 .. code-block:: python
@@ -623,6 +616,13 @@ case-sensitive on PostgreSQL.  Quote such names yourself in raw SQL.
    operations.  Always confirm ``with_all_data=True`` intentionally or check
    that the table is empty first by relying on the default ``with_all_data=False``
    guard, which raises :exc:`RuntimeError` when rows are present.
+
+Table and column names
+~~~~~~~~~~~~~~~~~~~~~~
+
+Entities and fields may use names that are reserved in SQL (``User``,
+``order``): NextORM quotes them.  Names with capitals are quoted too, so they are
+case-sensitive on PostgreSQL.  Quote such names yourself in raw SQL.
 
 Looking up by primary key
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

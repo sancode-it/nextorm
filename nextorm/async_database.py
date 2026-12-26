@@ -30,6 +30,7 @@ import time
 import typing
 from typing import IO, TYPE_CHECKING, Any, overload
 
+from nextorm._delete import DeletingKey, delete_plan
 from nextorm._relations import fk_values
 from nextorm.database import (
     _DDL_RENDERERS,
@@ -688,41 +689,28 @@ class AsyncDatabase:
     async def adelete_instance(self, entity: Entity) -> None:
         """Delete *entity* from the database asynchronously.
 
-        Async counterpart of :meth:`~nextorm.database.Database.delete_instance`.
+        Async counterpart of :meth:`~nextorm.database.Database.delete_instance`,
+        with the same cascade to related entities.
         Raises :exc:`ValueError` when the entity has not been saved (PK is ``None``).
         """
-        entity_cls = type(entity)
-        self._require_mapped(entity_cls)
-        pk_val = _get_pk_val(entity)
-        pk_fields = entity_cls._pk_fields_
-        if not pk_fields:
-            raise RuntimeError(f"Entity {entity_cls.__name__!r} has no primary-key field.")
-        if pk_val is None:
-            raise ValueError(f"Cannot delete {entity_cls.__name__!r}: primary key is None.")
-        table = self._schema[entity_cls._table_name_]
-        stmt = Delete(
-            table=table.name,
-            where=_build_pk_where(entity_cls, pk_val),
-        )
-        assert self._builder is not None
-        sql, params = self._builder.render(stmt)
-        entity.before_delete()
-        await self._execute_dml(sql, params)
-        # Clear all PK fields
-        for fname in pk_fields:
-            if fname in entity_cls._fields_:
-                setattr(entity, fname, None)
-            else:
-                vars(entity).pop(f"_{fname}_id", None)
-        entity.after_delete()
-        # Clearing the key marked the entity as changed: a session must not
-        # write it again
-        from nextorm.session import _get_session_stack  # noqa: PLC0415
+        await self._adelete_instance(entity, set())
 
-        cache = _get_session_stack().current
-        if cache is not None:
-            cache.remove(entity, pk_val)
-            cache.unschedule_save(entity)
+    async def _adelete_instance(self, entity: Entity, deleting: set[DeletingKey]) -> None:
+        plan = delete_plan(self, entity, deleting)
+        answer: Any = None  # a generator is started by sending None
+        while True:
+            try:
+                action, subject, condition = plan.send(answer)
+            except StopIteration:
+                return
+            answer = None
+            if action == "find":
+                answer = await self.aselect(subject).filter(condition).fetch_all()
+            elif action == "run":
+                assert self._builder is not None
+                await self._execute_dml(*self._builder.render(subject))
+            else:
+                await self._adelete_instance(subject, deleting)
 
     # ------------------------------------------------------------------
     # Transactions

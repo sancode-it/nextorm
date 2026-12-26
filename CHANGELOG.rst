@@ -22,6 +22,13 @@ Changelog
   could answer ``True`` for any object.
 - ``AsyncDatabase.adelete_instance()`` inside a ``db_session`` no longer inserts
   the deleted row again when the session ends.
+- ``adelete_instance()`` cascades to related entities like
+  ``delete_instance()``. Before, it left that to the database, so hooks did not
+  run and SQLite kept the referring rows.
+- Deleting entities that refer to each other in a circle no longer raises
+  ``RecursionError``.
+- ``is None`` and ``is not None`` in generator expressions are applied. Before,
+  the condition was silently ignored and every row returned.
 - ``collection.create()`` works for a required one-to-many reference.
 - Every relation operation now works when a primary key spans several columns:
   filters and comparisons, joins, ``prefetch()``, ``add()``, ``remove()``,

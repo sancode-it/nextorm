@@ -285,12 +285,32 @@ Joins
 Comparing with ``None``
 -----------------------
 
-``== None``, ``!= None`` and ``filter(field=None)`` mean ``IS NULL`` and
-``IS NOT NULL``, as ``is_null()`` does:
+In lambdas and generator expressions, write the test as usual in Python:
 
 .. code-block:: python
 
+   select(c for c in Comment if c.post is None)
+   db.select(Comment).where(lambda c: c.post is not None)
+
+In column expressions ``is`` cannot be used: Python evaluates it itself, before
+NextORM sees the comparison, and ``filter()`` rejects the result.  Use
+``is_null()`` and ``is_not_null()``, or a keyword argument:
+
+.. code-block:: python
+
+   db.select(Comment).filter(Comment.post.is_null())
+   db.select(Comment).filter(Comment.post.is_not_null())
    db.select(Comment).filter(post=None)
+
+``== None`` and ``!= None`` mean ``IS NULL`` and ``IS NOT NULL`` in all these
+forms too, but linters flag them.
+
+.. warning::
+
+   Lambdas and generator expressions do not yet honour ``not`` in front of a
+   combined condition, or parentheses around ``or``.  ``(a or b) and c`` and
+   ``not (a or b)`` select the wrong rows without an error.  Combine column
+   expressions with ``|``, ``&`` and ``~`` in ``filter()`` for these.
 
 Eager loading (prefetch)
 ------------------------

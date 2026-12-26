@@ -144,12 +144,8 @@ loaded, by ``aload()`` or ``prefetch()``.  A change to the collection unloads it
 ``filter()``, ``where()``, ``select()``, ``order_by()``, ``page()`` and
 ``random()`` return an :class:`~nextorm.async_database.AsyncQuerySet`.
 
-.. note::
-
-   ``aremove()`` deletes an item whose reference is required, using
-   ``adelete_instance()``.  Unlike ``delete_instance()``, that leaves the cascade
-   to the database, and SQLite does not enforce foreign keys here: objects
-   referring to the deleted item remain.
+``aremove()`` deletes an item whose reference is required, using
+``adelete_instance()``, which cascades like ``delete_instance()``.
 
 Async sessions
 --------------

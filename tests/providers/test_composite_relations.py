@@ -179,6 +179,19 @@ class TestOneToMany:
         assert _count(db, "cmpnote") == 2
         assert len(db.select(CmpNote).filter(CmpNote.order.is_null()).fetch_all()) == 1
 
+    def test_is_none_in_generators_and_lambdas(self, db: Database) -> None:
+        _fill(db)
+        with db_session:
+            CmpNote(order=None)
+        none = select(n for n in CmpNote if n.order is None).fetch_all()
+        some = select(n for n in CmpNote if n.order is not None).fetch_all()
+        assert (len(none), len(some)) == (1, 2)
+        either = select(n for n in CmpNote if n.order is None or n.id is not None).fetch_all()
+        both = select(n for n in CmpNote if n.order is not None and n.id is not None).fetch_all()
+        neither = select(n for n in CmpNote if n.order is None if n.id is None).fetch_all()
+        assert (len(either), len(both), len(neither)) == (3, 2, 0)
+        assert len(db.select(CmpNote).where(lambda n: n.order is None).fetch_all()) == 1
+
 
 class TestManyToMany:
     def test_operations(self, db: Database) -> None:

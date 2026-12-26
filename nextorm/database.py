@@ -27,7 +27,8 @@ import typing
 from typing import TYPE_CHECKING, Any, cast
 
 import nextorm.providers  # noqa: F401  # pyright: ignore[reportUnusedImport]
-from nextorm._relations import back_set, back_single, fk_columns, fk_values, join_table, match
+from nextorm._delete import DeletingKey, delete_plan
+from nextorm._relations import fk_values
 from nextorm.debug import QueryStat, _global_stats_lock, _print_sql, global_stats
 from nextorm.entity import Entity, EntityMeta, _entity_registry, _LazyType
 from nextorm.exceptions import MappingError, OptimisticCheckError
@@ -58,7 +59,6 @@ from nextorm.sql.builder import PARAM_STYLE_BUILDERS, PROVIDER_BUILDERS, SQLBuil
 from nextorm.sql.nodes import (
     BinOp,
     ColumnRef,
-    Delete,
     Insert,
     Literal,
     Param,
@@ -887,119 +887,29 @@ class Database:
     def delete_instance(self, entity: Entity) -> None:
         """Delete *entity* from the database and clear its primary key.
 
+        Related entities are deleted, or their references set to ``NULL``,
+        according to the relations of *entity*.
+
         Raises :exc:`ValueError` when the entity has not been saved (PK is ``None``).
         """
-        entity_cls = type(entity)
-        self._require_mapped(entity_cls)
-        pk_val = _get_pk_val(entity)
-        pk_fields = entity_cls._pk_fields_
-        if not pk_fields:
-            raise RuntimeError(f"Entity {entity_cls.__name__!r} has no primary-key field.")
-        if pk_val is None:
-            raise ValueError(
-                f"Cannot delete {entity_cls.__name__!r}: primary key is None "
-                "(entity has not been saved)."
-            )
-        table = self._schema[entity_cls._table_name_]
-        stmt = Delete(
-            table=table.name,
-            where=_build_pk_where(entity_cls, pk_val),
-        )
-        assert self._builder is not None
-        sql, params = self._builder.render(stmt)
+        self._delete_instance(entity, set())
 
-        # ------------------------------------------------------------------
-        # Cascade: process Set relations before the main DELETE.
-        # ------------------------------------------------------------------
-        from nextorm.entity import _resolve_entity_target  # noqa: PLC0415
-        from nextorm.fields import RelationKind  # noqa: PLC0415
-
-        for ri in entity_cls._relations_.values():
-            if ri.spec.kind == RelationKind.SINGLE:
-                # Handle non-owning Single back-refs with cascade_delete=True.
-                # These are cases where the FK lives on the TARGET table (not ours),
-                # e.g. User.cart where Cart has user: PK[User].
-                if not ri.spec.cascade_delete:
-                    continue
-                target_cls = _resolve_entity_target(ri.spec.target)
-                if target_cls is None:  # pragma: no cover — target always resolvable post-mapping
-                    continue
-                # Check if FK column is on our table or the target's table
-                columns = fk_columns(ri, target_cls)
-                our_table = self._schema.get(entity_cls._table_name_)
-                if our_table is not None and set(columns) <= set(our_table.column_names()):
-                    # Owning side: FK is on us → target entity persists (no cascade needed)
-                    continue
-                # Non-owning side: FK is on target → find and delete the related entity
-                # Use the reverse relation to find the FK column on the target
-                reverse_name = getattr(ri.spec, "reverse", None)
-                if reverse_name is not None:
-                    rev_ri = target_cls._relations_.get(reverse_name)
-                    if rev_ri is not None and rev_ri.spec.kind == RelationKind.SINGLE:
-                        # Find related entity on target where rev_fk_col = our pk
-                        cond = match(fk_columns(rev_ri, entity_cls), pk_val)
-                        related = self.select(target_cls).filter(cond).fetch_one()
-                        if related is not None:
-                            self.delete_instance(related)  # pyright: ignore[reportUnknownArgumentType]
-                continue
-            if ri.spec.kind != RelationKind.SET:  # pragma: no cover — only SINGLE and SET exist
-                continue
-            target_cls = _resolve_entity_target(ri.spec.target)
-            if target_cls is None:
-                continue  # pragma: no cover — unresolvable at delete time
-            # Skip target entities not mapped to this database.
-            if target_cls._table_name_ not in self._schema:
-                continue
-
-            if back_set(entity_cls, ri, target_cls) is not None:
-                # M2M: delete join-table rows that link this owner
-                layout = join_table(entity_cls, ri, target_cls)
-                del_jt = Delete(table=layout.name, where=match(layout.owner_columns, pk_val))
-                jt_sql, jt_params = self._builder.render(del_jt)
-                self._execute_dml(jt_sql, jt_params)
+    def _delete_instance(self, entity: Entity, deleting: set[DeletingKey]) -> None:
+        plan = delete_plan(self, entity, deleting)
+        answer: Any = None  # a generator is started by sending None
+        while True:
+            try:
+                action, subject, condition = plan.send(answer)
+            except StopIteration:
+                return
+            answer = None
+            if action == "find":
+                answer = self.select(subject).filter(condition).fetch_all()
+            elif action == "run":
+                assert self._builder is not None
+                self._execute_dml(*self._builder.render(subject))
             else:
-                # O2M: find the Single back-ref on target pointing at us
-                back_ref = back_single(entity_cls, ri, target_cls)
-                if back_ref is None:
-                    continue  # pragma: no cover — no back-ref, skip
-
-                # Determine cascade policy
-                should_cascade = back_ref.spec.cascade_delete
-                if should_cascade is None:
-                    should_cascade = not back_ref.spec.nullable
-
-                columns = fk_columns(back_ref, entity_cls)
-                if should_cascade:
-                    # Cascade delete: find and delete all children.
-                    cascade_cond = match(columns, pk_val)
-                    for child in self.select(target_cls).filter(cascade_cond).fetch_all():
-                        self.delete_instance(child)  # pyright: ignore[reportUnknownArgumentType]
-                else:
-                    # Nullable FK: set to NULL
-                    upd_null = Update(
-                        table=target_cls._table_name_,
-                        assignments=tuple((column, Literal(None)) for column in columns),
-                        where=match(columns, pk_val),
-                    )
-                    upd_sql, upd_params = self._builder.render(upd_null)
-                    self._execute_dml(upd_sql, upd_params)
-
-        entity.before_delete()
-        self._execute_dml(sql, params)
-        # Clear all PK fields
-        for fname in pk_fields:
-            if fname in entity_cls._fields_:
-                setattr(entity, fname, None)
-            else:
-                vars(entity).pop(f"_{fname}_id", None)
-        entity.after_delete()
-
-        # Remove from the active session's identity map
-        from nextorm.session import _get_session_stack  # noqa: PLC0415
-
-        cache = _get_session_stack().current
-        if cache is not None:
-            cache.remove(entity, pk_val)
+                self._delete_instance(subject, deleting)
 
     # ------------------------------------------------------------------
     # Low-level SQL execution (used by QuerySet + save/delete)

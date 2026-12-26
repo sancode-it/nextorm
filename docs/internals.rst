@@ -90,7 +90,8 @@ reference cycle afterwards.
 
 The columns behind primary keys, references and join tables, which may be
 several, are defined once in ``nextorm._relations`` for both the schema and the
-runtime.  ``nextorm._prefetch`` plans the batch loading for sync and async.
+runtime.  ``nextorm._prefetch`` plans the batch loading and ``nextorm._delete`` the
+cascading delete, for sync and async alike: they yield the queries to run.
 ``diff_schemas`` compares two serialised schema dicts and emits ``ALTER TABLE``
 statements — this is what ``makemigrations`` uses to auto-generate migration files.
 

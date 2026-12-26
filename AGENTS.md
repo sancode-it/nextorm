@@ -65,6 +65,7 @@ nextorm/              Source package
   expr.py             ColumnExpr descriptor for column-level query nodes
   _relations.py       Key, foreign-key and join-table columns (DDL and runtime)
   _prefetch.py        Prefetch plan shared by the sync and async query sets
+  _delete.py          Cascading delete shared by the sync and async databases
   sql/                SQL AST nodes + builders (SQLiteBuilder, PostgresBuilder,
                       MariaDBBuilder) and identifier quoting (identifiers.py)
   schema/             DDL renderer + schema introspection
