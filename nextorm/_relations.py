@@ -89,6 +89,38 @@ def join_on(
     return BinOp(columns_ref(columns, table), "=", columns_ref(other_columns, other_table))
 
 
+def join_name(root: type[Entity], path: Sequence[str]) -> str:
+    """Return the name in SQL of the table that the relations *path* lead to.
+
+    Two paths from *root* may end at the same table and must not share a join.
+    The shortest one, taking the first declared among equals, is known by the
+    table name and every other one by its path.  This depends on the entities
+    alone, so filtering and ordering agree on it.
+    """
+    from nextorm.entity import _resolve_entity_target  # noqa: PLC0415
+
+    target: Any = root
+    for step in path:
+        target = _resolve_entity_target(target._relations_[step].spec.target)
+    table = cast("str", target._table_name_)
+    queue: list[tuple[Any, tuple[str, ...]]] = [(root, ())]
+    seen = {root._table_name_}
+    for current, steps in queue:  # grows while iterating: breadth first
+        for name, ri in current._relations_.items():
+            found = _resolve_entity_target(ri.spec.target)
+            if ri.spec.kind != RelationKind.SINGLE or found is None:
+                continue
+            if found._table_name_ in seen:
+                continue
+            if found._table_name_ == table:
+                if (*steps, name) == tuple(path):
+                    return table
+                return "__".join((root._table_name_, *path))
+            seen.add(found._table_name_)
+            queue.append((found, (*steps, name)))
+    return "__".join((root._table_name_, *path))
+
+
 def back_set(
     owner_cls: type[Entity], ri: RelationInfo, target_cls: type[Entity]
 ) -> RelationInfo | None:

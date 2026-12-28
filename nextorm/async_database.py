@@ -1277,7 +1277,7 @@ class AsyncQuerySet[ET: Entity]:
         attribute checks, method calls); falls back to proxy-based evaluation
         for simple conditions.
         """
-        from nextorm.generators import DecompileError, _apply_predicate  # noqa: PLC0415
+        from nextorm.generators import DecompileError, _apply_predicate, _combines_conditions  # noqa: PLC0415
         from nextorm.query import EntityProxy  # noqa: PLC0415
 
         entity_cls = getattr(self._table, "entity_cls", None)
@@ -1285,9 +1285,10 @@ class AsyncQuerySet[ET: Entity]:
             try:
                 return _apply_predicate(self, predicate, entity_cls)  # type: ignore[no-any-return]
             except DecompileError:
-                pass  # fall through to proxy-based approach
+                if _combines_conditions(predicate):
+                    raise  # the proxy would drop a part of the condition
 
-        proxy = EntityProxy(self._table.name)
+        proxy = EntityProxy(self._table.name, self._entity_class)
         cond = predicate(proxy)
         return self.filter(cond)
 

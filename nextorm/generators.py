@@ -46,17 +46,20 @@ import sys
 import types  # noqa: TC003
 from typing import TYPE_CHECKING, Any, cast
 
+from nextorm._boolean import ACCEPT, REJECT, ConditionGraph, negate
 from nextorm._relations import (
     back_set,
     back_single,
     columns_ref,
     fk_columns,
+    join_name,
     join_on,
     join_table,
     match,
     pk_columns,
 )
 from nextorm.entity import Entity, _resolve_entity_target
+from nextorm.fields import RelationKind
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -75,7 +78,10 @@ class _JoinSpec:
     from_table: str
     table_name: str
     on: Any  # BinOp at runtime
-    join_type: str = "INNER"
+    # LEFT, so that a row without the related object stays in the result for
+    # the condition to judge, as in "x.rel is None or x.rel.name == 'a'"
+    join_type: str = "LEFT"
+    alias: str | None = None  # set when the table name is taken by another join
 
 
 # Mapping from Python compare-op bytecode names to SQL operators
@@ -165,6 +171,10 @@ class _StackItem:
         self.value = value
 
 
+def _unchanged(node: SqlNode) -> SqlNode:
+    return node
+
+
 def _relation_ref(ri: RelationInfo, table: str) -> SqlNode:
     """Return the foreign key of the to-one relation *ri* on *table*."""
     target = _resolve_entity_target(ri.spec.target)
@@ -218,32 +228,17 @@ def _decompile_condition(
         FuncCall,
         Literal,
         Param,
-        UnaryOp,
     )
 
     instructions = list(dis.get_instructions(code))
-    stack: list[_StackItem] = []
-    and_nodes: list[SqlNode] = []  # nodes in the current AND group
-    or_groups: list[SqlNode] = []  # completed OR alternatives (each already AND-combined)
+    index_of = {instr.offset: index for index, instr in enumerate(instructions)}
     joins: list[_JoinSpec] = []  # JOINs required by relation traversals
-    # Track whether the code yields a value (generator expression) vs returns one (lambda predicate).
-    # Bare "attr" items left on the stack are filter conditions only in predicate (non-yield) code.
-    has_yield = any(instr.opname == "YIELD_VALUE" for instr in instructions)
-
-    def _finalize_and_group() -> None:
-        """Combine and_nodes with AND, push result to or_groups, reset and_nodes."""
-        if not and_nodes:
-            return
-        grp: SqlNode = and_nodes[0]
-        for extra in and_nodes[1:]:
-            grp = BinOp(grp, "AND", extra)
-        or_groups.append(grp)
-        and_nodes.clear()
-
-    def pop() -> _StackItem:
-        if not stack:  # pragma: no cover
-            raise DecompileError("Unexpected empty stack during decompilation.")
-        return stack.pop()
+    graph = ConditionGraph()
+    # Outcomes of the blocks evaluated so far, by start and stack contents
+    blocks: dict[tuple[int, tuple[int, ...]], tuple[list[_StackItem], int]] = {}
+    # What a tested value is known to be on either side of the test
+    true_item = _StackItem("name", True)
+    false_item = _StackItem("name", False)
 
     def to_node(item: _StackItem) -> SqlNode:
         """Convert a stack item to a SqlNode."""
@@ -279,7 +274,7 @@ def _decompile_condition(
             current_entity: Any = entity_cls
             current_table: str = entity_cls._table_name_
             # Walk all but the last name, building JOINs for each relation step.
-            for rel_name in chain[:-1]:
+            for depth, rel_name in enumerate(chain[:-1], start=1):
                 ri = current_entity._relations_.get(rel_name)
                 if ri is None:
                     raise DecompileError(
@@ -291,7 +286,7 @@ def _decompile_condition(
                         f"Cannot resolve target entity for relation '{rel_name}' "
                         f"on {current_entity.__name__!r}."
                     )
-                target_table = target_cls._table_name_
+                target_table = join_name(entity_cls, chain[:depth])
                 pk_fields = target_cls._pk_fields_
                 if not pk_fields:  # pragma: no cover
                     raise DecompileError(f"Target entity {target_cls.__name__!r} has no primary key.")
@@ -332,13 +327,14 @@ def _decompile_condition(
                         target_table,
                     )
                 # Dedup: only add the join once per (source_table, target_table) pair.
-                join_key = (current_table, target_table)
-                if not any((j.from_table, j.table_name) == join_key for j in joins):
+                alias = None if target_table == target_cls._table_name_ else target_table
+                if not any((j.alias or j.table_name) == target_table for j in joins):
                     joins.append(
                         _JoinSpec(
                             from_table=current_table,
-                            table_name=target_table,
+                            table_name=target_cls._table_name_,
                             on=join_cond,
+                            alias=alias,
                         )
                     )
                 current_entity = target_cls
@@ -363,429 +359,483 @@ def _decompile_condition(
             return Param(value=val)
         raise DecompileError(f"Cannot convert stack item {item!r} to SqlNode.")  # pragma: no cover
 
-    i = 0
-    while i < len(instructions):
-        instr = instructions[i]
-        op = instr.opname
+    def is_relation(item: _StackItem) -> bool:
+        """Tell whether *item* stands for a to-one reference, not a value."""
+        if entity_cls is None or item.kind not in ("attr", "rel_chain"):
+            return False
+        path: list[str] = [item.value] if item.kind == "attr" else item.value
+        current: Any = entity_cls
+        for step in path[:-1]:
+            current = _resolve_entity_target(current._relations_[step].spec.target)
+        ri = current._relations_.get(path[-1])
+        if ri is None:
+            return False
+        if ri.spec.kind == RelationKind.SET:
+            raise DecompileError(
+                f"Cannot use the collection {path[-1]!r} as a condition in a query filter. "
+                "Test for an item with 'x in ...' instead."
+            )
+        return True
 
-        if op in ("RESUME", "GEN_START"):
-            i += 1
-            continue
+    def truth(item: _StackItem) -> SqlNode | bool:
+        """Return *item* used as a condition: SQL, or a value known already."""
+        if item.kind == "node":
+            return cast("SqlNode", item.value)
+        if item.kind == "name":
+            return bool(item.value)
+        if item.kind == "iter_var":
+            return True
+        if item.kind == "func_call":
+            raise DecompileError("Cannot use a column method as a condition on its own.")
+        if is_relation(item):
+            return BinOp(to_node(item), "IS NOT", Literal(value=None))
+        return BinOp(to_node(item), "=", Literal(value=True))
 
-        if op in (
-            "GET_ITER",
-            "FOR_ITER",
-            "END_FOR",
-            "JUMP_BACKWARD",
-            "JUMP_FORWARD",
-            "RETURN_VALUE",
-            "RETURN_CONST",
-            "YIELD_VALUE",
-            "LIST_APPEND",
-            "STORE_FAST",
-            "POP_TOP",
-            "SWAP",
-            "COPY",
-            "NOP",
-            "LOAD_FAST_CHECK",
-            "CLEANUP_THROW",
-            # Python 3.13 control-flow and exception-table opcodes
-            "RETURN_GENERATOR",
-            "CALL_INTRINSIC_1",
-            "RERAISE",
-            "LOAD_FAST_AND_CLEAR",
-            # Python 3.13: bool coercion before POP_JUMP
-            "TO_BOOL",
-            # Python 3.14: loop-iteration cleanup (END_FOR equivalent)
-            "POP_ITER",
-        ):
-            i += 1
-            continue
+    def branch(start: int, stack: list[_StackItem]) -> int:
+        """Return where evaluating from the instruction *start* leads."""
+        key = (start, tuple(id(item) for item in stack))
+        if key not in blocks:
+            # the stack is kept so that the ids in the key stay unique
+            blocks[key] = (stack, run(start, list(stack)))
+        return blocks[key][1]
 
-        if op == "STORE_FAST_LOAD_FAST":
-            # Python 3.13 combined: store iteration var AND push it on stack.
-            # argval is a tuple (store_name, load_name).
-            load_name = instr.argval[1] if isinstance(instr.argval, tuple) else instr.argval  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-            stack.append(_StackItem("iter_var", load_name))
-            i += 1
-            continue
+    def run(i: int, stack: list[_StackItem]) -> int:
+        def pop() -> _StackItem:
+            if not stack:  # pragma: no cover
+                raise DecompileError("Unexpected empty stack during decompilation.")
+            return stack.pop()
 
-        if op in ("LOAD_FAST", "LOAD_FAST_BORROW"):
-            # Iteration variable — push as placeholder.
-            # LOAD_FAST_BORROW is the Python 3.14 borrow-semantics variant.
-            stack.append(_StackItem("iter_var", instr.argval))
-            i += 1
-            continue
+        def test(condition: SqlNode, tested: _StackItem, if_true: int, if_false: int) -> int:
+            """Follow both outcomes of *condition*; copies of *tested* know which."""
+            when_true = branch(if_true, [true_item if x is tested else x for x in stack])
+            when_false = branch(if_false, [false_item if x is tested else x for x in stack])
+            return graph.add(condition, when_true, when_false)
 
-        if op in ("LOAD_DEREF", "LOAD_GLOBAL", "LOAD_NAME"):
-            # Variable from enclosing scope — resolve its value
-            name = cast("str", instr.argval)
-            if op == "LOAD_DEREF":
-                # PyPy's dis.Instruction.argval can be '.0', while arg indexes
-                # co_freevars; CPython already reports the free-variable name.
-                name = _resolve_freevar_name(name, code.co_freevars, instr.arg)
-            if name in free_vars:
-                val: Any = free_vars[name]
-            elif func_globals is not None and name in func_globals:
-                val = func_globals[name]
-            else:
-                val = None
-            stack.append(_StackItem("name", val))
-            i += 1
-            continue
+        while i < len(instructions):
+            instr = instructions[i]
+            op = instr.opname
 
-        if op in ("LOAD_CONST", "LOAD_SMALL_INT", "LOAD_COMMON_CONSTANT"):
-            # LOAD_SMALL_INT (3.14) and LOAD_COMMON_CONSTANT (3.15) are
-            # optimized variants of LOAD_CONST.
-            stack.append(_StackItem("name", instr.argval))
-            i += 1
-            continue
+            if op == "YIELD_VALUE":  # the generator selects the row
+                return ACCEPT
+            if op.startswith("JUMP_BACKWARD"):  # on to the next row without it
+                return REJECT
+            if op in ("JUMP_FORWARD", "JUMP", "JUMP_NO_INTERRUPT"):
+                i = index_of[instr.argval]
+                continue
+            if op == "RETURN_CONST":  # a lambda returning a constant
+                return ACCEPT if instr.argval else REJECT
+            if op == "RETURN_VALUE":
+                value = truth(pop()) if stack else True
+                if isinstance(value, bool):
+                    return ACCEPT if value else REJECT
+                return graph.add(value, ACCEPT, REJECT)
 
-        if op in ("LOAD_ATTR", "LOAD_METHOD"):
-            if stack and stack[-1].kind == "iter_var":
-                # p.attr → ColumnRef("attr")
-                stack.pop()
-                stack.append(_StackItem("attr", instr.argval))
-            elif stack and stack[-1].kind == "attr":
-                # Chained attribute: p.relation.field → rel_chain (start a chain)
-                prev_attr = stack.pop().value
-                stack.append(_StackItem("rel_chain", [prev_attr, instr.argval]))
-            elif stack and stack[-1].kind == "rel_chain":
-                # Extend an existing chain: p.a.b → p.a.b.c
-                chain = list(cast("list[str]", stack[-1].value))
-                chain.append(instr.argval)
-                stack[-1] = _StackItem("rel_chain", chain)
-            else:
-                # Attribute on a bound value — resolve the attribute at decompile time
-                prev = pop()
-                if prev.kind == "name" and prev.value is not None:
-                    resolved = getattr(prev.value, instr.argval, None)
-                    stack.append(_StackItem("name", resolved))
-                else:
-                    stack.append(_StackItem("attr", instr.argval))
-            i += 1
-            continue
-
-        if op == "COMPARE_OP":
-            right = pop()
-            left = pop()
-            # Map compare op to SQL operator
-            arg = instr.argval
-            sql_op = _compare_sql_operator(arg, instr.arg, sys.implementation.name == "pypy")
-            if sql_op is None:  # pragma: no cover
-                raise DecompileError(f"Unsupported comparison operator: {arg!r}")  # pragma: no cover
-            node: SqlNode = BinOp(to_node(left), sql_op, to_node(right))
-            stack.append(_StackItem("node", node))
-            i += 1
-            continue
-
-        if op == "BINARY_OP" or op.startswith("BINARY_"):
-            raw = instr.argval if op == "BINARY_OP" else op
-            sql_op_b = _binary_sql_operator(op, instr.argval)
-            right = pop()
-            left = pop()
-            if sql_op_b in ("+", "-", "*", "/"):
-                node = BinOp(to_node(left), sql_op_b, to_node(right))
-                stack.append(_StackItem("node", node))
-            else:
-                raise DecompileError(f"Unsupported binary op: {raw!r}")
-            i += 1
-            continue
-
-        if op in ("UNARY_NOT",):  # pragma: no cover
-            operand = pop()
-            node = UnaryOp("NOT", to_node(operand))
-            stack.append(_StackItem("node", node))
-            i += 1
-            continue
-
-        if op in (
-            "POP_JUMP_IF_FALSE",
-            "POP_JUMP_FORWARD_IF_FALSE",
-        ):
-            # AND condition opener: if false, skip this AND group.
-            if stack:  # pragma: no cover
-                item = pop()
-                if item.kind == "node":
-                    and_nodes.append(item.value)
-            i += 1
-            continue
-
-        if op in (
-            "POP_JUMP_IF_TRUE",
-            "POP_JUMP_FORWARD_IF_TRUE",
-            # "x is None" and "x is not None" have no comparison instruction:
-            # the test is part of the jump, which is taken when it holds
-            "POP_JUMP_IF_NONE",
-            "POP_JUMP_IF_NOT_NONE",
-        ):
-            # In Python 3.13 generator filters, POP_JUMP_IF_TRUE is used for both
-            # AND steps ("if true, proceed to next condition") and OR triggers
-            # ("if true, jump directly to yield site").
-            #
-            # Distinguishing rule: look past any NOT_TAKEN hints to find the next
-            # meaningful instruction.
-            # - If next == JUMP_BACKWARD  → this is an AND condition (the true path
-            #   continues evaluation; the false path hits JUMP_BACKWARD to skip yield).
-            # - If next != JUMP_BACKWARD  → this is an OR trigger (the true path
-            #   jumps to yield; falling through means continuing with the next OR alt).
-            #
-            # Python 3.14 inserts a NOT_TAKEN hint between POP_JUMP_IF_TRUE and
-            # JUMP_BACKWARD, so we skip over NOT_TAKEN before checking.
-            if stack:  # pragma: no cover
-                item = pop()
+            if op.startswith("POP_JUMP"):
+                tested = pop()
+                target = index_of[instr.argval]
                 if op.endswith("NONE"):
-                    sql_op = "IS NOT" if op.endswith("NOT_NONE") else "IS"
-                    and_nodes.append(BinOp(to_node(item), sql_op, Literal(value=None)))
-                elif item.kind == "node":
-                    and_nodes.append(item.value)
-            j = i + 1
-            while j < len(instructions) and instructions[j].opname == "NOT_TAKEN":
-                j += 1  # pragma: no cover
-            next_op = instructions[j].opname if j < len(instructions) else ""
-            if next_op != "JUMP_BACKWARD":
-                _finalize_and_group()
-            i += 1
-            continue
-
-        if op == "JUMP_IF_FALSE_OR_POP":  # pragma: no cover
-            # short-circuit AND (Python ≤ 3.12 style)
-            if stack:
-                item = pop()
-                if item.kind == "node":
-                    and_nodes.append(item.value)
-            i += 1
-            continue
-
-        if op == "JUMP_IF_TRUE_OR_POP":  # pragma: no cover
-            # short-circuit OR (Python ≤ 3.12 style) — seal current AND group
-            if stack:
-                item = pop()
-                if item.kind == "node":
-                    and_nodes.append(item.value)
-            _finalize_and_group()
-
-        if op in ("IS_OP",):  # pragma: no cover
-            right = pop()
-            left = pop()
-            sql_op = "IS NOT" if instr.argval else "IS"
-            node = BinOp(to_node(left), sql_op, to_node(right))
-            stack.append(_StackItem("node", node))
-            i += 1
-            continue
-
-        if op in ("CONTAINS_OP",):
-            right = pop()
-            left = pop()
-            sql_op = "NOT IN" if instr.argval else "IN"
-
-            # Special case: `val in col.lower()` → SQL `LOWER(col) LIKE '%val%'`
-            if right.kind == "func_call" and sql_op == "IN":
-                func_name, col_item = right.value
-                col_node = to_node(col_item)
-                val = left.value if left.kind == "name" else None
-                if val is not None and isinstance(val, str):
-                    val_lower = val.lower() if func_name == "LOWER" else val
-                    like_node = BinOp(
-                        FuncCall(func_name, col_node),
-                        "LIKE",
-                        Param(value=f"%{val_lower}%"),
-                    )
-                    stack.append(_StackItem("node", like_node))
-                    i += 1
+                    # "x is None" has no comparison instruction: the jump tests it
+                    if_none, if_not = (i + 1, target) if "NOT_NONE" in op else (target, i + 1)
+                    if tested.kind == "name":
+                        i = if_none if tested.value is None else if_not
+                        continue
+                    is_none = BinOp(to_node(tested), "IS", Literal(value=None))
+                    return test(is_none, tested, if_none, if_not)
+                jumps_if_true = op.endswith("IF_TRUE")
+                value = truth(tested)
+                if isinstance(value, bool):
+                    i = target if value == jumps_if_true else i + 1
                     continue
+                if jumps_if_true:
+                    return test(value, tested, target, i + 1)
+                return test(value, tested, i + 1, target)
 
-            # M1: `entity in set_relation` → EXISTS (SELECT 1 FROM join_table ...)
-            # e.g. `tag in s.tag_list` where tag_list is a M2M Set[ShopTag]
-            if sql_op == "IN" and right.kind == "attr" and entity_cls is not None:
-                attr_name = right.value
-                owner_cls = entity_cls
-                rel = owner_cls._relations_.get(attr_name)
-                if rel is not None:
-                    from nextorm.entity import (  # noqa: PLC0415
-                        _resolve_entity_target,
-                    )
-                    from nextorm.fields import RelationKind  # noqa: PLC0415
+            if op in ("JUMP_IF_TRUE_OR_POP", "JUMP_IF_FALSE_OR_POP"):  # pragma: no cover — PyPy
+                tested = pop()
+                target = index_of[instr.argval]
+                jumps_if_true = op == "JUMP_IF_TRUE_OR_POP"
+                value = truth(tested)
+                if isinstance(value, bool):
+                    if value == jumps_if_true:
+                        stack.append(tested)
+                        i = target
+                    else:
+                        i += 1
+                    continue
+                kept = true_item if jumps_if_true else false_item
+                jumped = branch(target, [*stack, kept])
+                fell = branch(i + 1, list(stack))
+                if jumps_if_true:
+                    return graph.add(value, jumped, fell)
+                return graph.add(value, fell, jumped)
 
-                    if rel.spec.kind == RelationKind.SET:
-                        target_cls = _resolve_entity_target(rel.spec.target)
-                        owner_table = owner_cls._table_name_
-                        if target_cls is not None:
-                            target_table = target_cls._table_name_
+            if op == "COPY":
+                if instr.arg is not None and len(stack) >= instr.arg:  # pragma: no branch
+                    stack.append(stack[-instr.arg])
+                i += 1
+                continue
+            if op == "SWAP":
+                if instr.arg is not None and len(stack) >= instr.arg:  # pragma: no branch
+                    stack[-1], stack[-instr.arg] = stack[-instr.arg], stack[-1]
+                i += 1
+                continue
+            if op == "POP_TOP":
+                if stack:
+                    stack.pop()
+                i += 1
+                continue
 
-                            if back_set(owner_cls, rel, target_cls) is not None:
-                                layout = join_table(owner_cls, rel, target_cls)
-                                # Get the target entity's PK value from left
-                                val = left.value
-                                if isinstance(val, Entity):
-                                    from nextorm.database import (
-                                        _get_pk_val,  # noqa: PLC0415
+            if op in ("RESUME", "GEN_START"):
+                i += 1
+                continue
+
+            if op in (
+                "GET_ITER",
+                "FOR_ITER",
+                "END_FOR",
+                "LIST_APPEND",
+                "STORE_FAST",
+                "NOP",
+                "LOAD_FAST_CHECK",
+                "CLEANUP_THROW",
+                # Python 3.13 control-flow and exception-table opcodes
+                "RETURN_GENERATOR",
+                "CALL_INTRINSIC_1",
+                "RERAISE",
+                "LOAD_FAST_AND_CLEAR",
+                # Python 3.13: bool coercion before POP_JUMP
+                "TO_BOOL",
+                # Python 3.14: loop-iteration cleanup (END_FOR equivalent)
+                "POP_ITER",
+            ):
+                i += 1
+                continue
+
+            if op == "STORE_FAST_LOAD_FAST":
+                # Python 3.13 combined: store iteration var AND push it on stack.
+                # argval is a tuple (store_name, load_name).
+                load_name = instr.argval[1] if isinstance(instr.argval, tuple) else instr.argval  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+                stack.append(_StackItem("iter_var", load_name))
+                i += 1
+                continue
+
+            if op in ("LOAD_FAST", "LOAD_FAST_BORROW"):
+                # Iteration variable — push as placeholder.
+                # LOAD_FAST_BORROW is the Python 3.14 borrow-semantics variant.
+                stack.append(_StackItem("iter_var", instr.argval))
+                i += 1
+                continue
+
+            if op in ("LOAD_DEREF", "LOAD_GLOBAL", "LOAD_NAME"):
+                # Variable from enclosing scope — resolve its value
+                name = cast("str", instr.argval)
+                if op == "LOAD_DEREF":
+                    # PyPy's dis.Instruction.argval can be '.0', while arg indexes
+                    # co_freevars; CPython already reports the free-variable name.
+                    name = _resolve_freevar_name(name, code.co_freevars, instr.arg)
+                if name in free_vars:
+                    val: Any = free_vars[name]
+                elif func_globals is not None and name in func_globals:
+                    val = func_globals[name]
+                else:
+                    val = None
+                stack.append(_StackItem("name", val))
+                i += 1
+                continue
+
+            if op in ("LOAD_CONST", "LOAD_SMALL_INT", "LOAD_COMMON_CONSTANT"):
+                # LOAD_SMALL_INT (3.14) and LOAD_COMMON_CONSTANT (3.15) are
+                # optimized variants of LOAD_CONST.
+                stack.append(_StackItem("name", instr.argval))
+                i += 1
+                continue
+
+            if op in ("LOAD_ATTR", "LOAD_METHOD"):
+                if stack and stack[-1].kind == "iter_var":
+                    # p.attr → ColumnRef("attr")
+                    stack.pop()
+                    stack.append(_StackItem("attr", instr.argval))
+                elif stack and stack[-1].kind == "attr":
+                    # Chained attribute: p.relation.field → rel_chain (start a chain)
+                    prev_attr = stack.pop().value
+                    stack.append(_StackItem("rel_chain", [prev_attr, instr.argval]))
+                elif stack and stack[-1].kind == "rel_chain":
+                    # Extend an existing chain: p.a.b → p.a.b.c
+                    chain = list(cast("list[str]", stack[-1].value))
+                    chain.append(instr.argval)
+                    stack[-1] = _StackItem("rel_chain", chain)
+                else:
+                    # Attribute on a bound value — resolve the attribute at decompile time
+                    prev = pop()
+                    if prev.kind == "name" and prev.value is not None:
+                        resolved = getattr(prev.value, instr.argval, None)
+                        stack.append(_StackItem("name", resolved))
+                    else:
+                        stack.append(_StackItem("attr", instr.argval))
+                i += 1
+                continue
+
+            if op == "COMPARE_OP":
+                right = pop()
+                left = pop()
+                # Map compare op to SQL operator
+                arg = instr.argval
+                sql_op = _compare_sql_operator(arg, instr.arg, sys.implementation.name == "pypy")
+                if sql_op is None:  # pragma: no cover
+                    raise DecompileError(
+                        f"Unsupported comparison operator: {arg!r}"
+                    )  # pragma: no cover
+                node: SqlNode = BinOp(to_node(left), sql_op, to_node(right))
+                stack.append(_StackItem("node", node))
+                i += 1
+                continue
+
+            if op == "BINARY_OP" or op.startswith("BINARY_"):
+                raw = instr.argval if op == "BINARY_OP" else op
+                sql_op_b = _binary_sql_operator(op, instr.argval)
+                right = pop()
+                left = pop()
+                if sql_op_b in ("+", "-", "*", "/"):
+                    node = BinOp(to_node(left), sql_op_b, to_node(right))
+                    stack.append(_StackItem("node", node))
+                else:
+                    raise DecompileError(f"Unsupported binary op: {raw!r}")
+                i += 1
+                continue
+
+            if op == "UNARY_NOT":
+                value = truth(pop())
+                if isinstance(value, bool):
+                    stack.append(false_item if value else true_item)
+                else:
+                    stack.append(_StackItem("node", negate(value)))
+                i += 1
+                continue
+
+            if op in ("IS_OP",):  # pragma: no cover
+                right = pop()
+                left = pop()
+                sql_op = "IS NOT" if instr.argval else "IS"
+                node = BinOp(to_node(left), sql_op, to_node(right))
+                stack.append(_StackItem("node", node))
+                i += 1
+                continue
+
+            if op in ("CONTAINS_OP",):
+                right = pop()
+                left = pop()
+                sql_op = "NOT IN" if instr.argval else "IN"
+                # A test on a related collection is built as "in", then negated
+                found = negate if instr.argval else _unchanged
+
+                # Special case: `val in col.lower()` → SQL `LOWER(col) LIKE '%val%'`
+                if right.kind == "func_call" and sql_op == "IN":
+                    func_name, col_item = right.value
+                    col_node = to_node(col_item)
+                    val = left.value if left.kind == "name" else None
+                    if val is not None and isinstance(val, str):
+                        val_lower = val.lower() if func_name == "LOWER" else val
+                        like_node = BinOp(
+                            FuncCall(func_name, col_node),
+                            "LIKE",
+                            Param(value=f"%{val_lower}%"),
+                        )
+                        stack.append(_StackItem("node", like_node))
+                        i += 1
+                        continue
+
+                # M1: `entity in set_relation` → EXISTS (SELECT 1 FROM join_table ...)
+                # e.g. `tag in s.tag_list` where tag_list is a M2M Set[ShopTag]
+                if right.kind == "attr" and entity_cls is not None:
+                    attr_name = right.value
+                    owner_cls = entity_cls
+                    rel = owner_cls._relations_.get(attr_name)
+                    if rel is not None:
+                        from nextorm.entity import (  # noqa: PLC0415
+                            _resolve_entity_target,
+                        )
+                        from nextorm.fields import RelationKind  # noqa: PLC0415
+
+                        if rel.spec.kind == RelationKind.SET:
+                            target_cls = _resolve_entity_target(rel.spec.target)
+                            owner_table = owner_cls._table_name_
+                            if target_cls is not None:
+                                target_table = target_cls._table_name_
+
+                                if back_set(owner_cls, rel, target_cls) is not None:
+                                    layout = join_table(owner_cls, rel, target_cls)
+                                    # Get the target entity's PK value from left
+                                    val = left.value
+                                    if isinstance(val, Entity):
+                                        from nextorm.database import (
+                                            _get_pk_val,  # noqa: PLC0415
+                                        )
+
+                                        val = _get_pk_val(val)
+                                    correlated = join_on(
+                                        layout.owner_columns,
+                                        layout.name,
+                                        pk_columns(owner_cls),
+                                        owner_table,
                                     )
+                                    wanted = match(layout.target_columns, val, layout.name)
+                                    stack.append(
+                                        _StackItem(
+                                            "node",
+                                            found(
+                                                _exists(layout.name, BinOp(correlated, "AND", wanted))
+                                            ),
+                                        )
+                                    )
+                                    i += 1
+                                    continue
 
-                                    val = _get_pk_val(val)
-                                correlated = join_on(
-                                    layout.owner_columns,
-                                    layout.name,
-                                    pk_columns(owner_cls),
-                                    owner_table,
+                # M2: `val in set_relation.field` → EXISTS (SELECT 1 FROM target ...)
+                # e.g. `True in p.variations.active` where variations is Set[ProductVariation]
+                if right.kind == "rel_chain" and entity_cls is not None:
+                    chain = list(right.value)
+                    rel_name = chain[-2]
+                    field_name = chain[-1]
+                    owner_cls = entity_cls
+                    rel = owner_cls._relations_.get(rel_name)
+                    if rel is not None:
+                        from nextorm.entity import _resolve_entity_target  # noqa: PLC0415
+                        from nextorm.fields import RelationKind  # noqa: PLC0415
+
+                        if rel.spec.kind == RelationKind.SET:
+                            target_cls = _resolve_entity_target(rel.spec.target)
+                            owner_table = owner_cls._table_name_
+                            if target_cls is not None:
+                                target_table = target_cls._table_name_
+                                # Find the back-ref FK column(s) on target
+                                back_ref = back_single(owner_cls, rel, target_cls)
+                                fk = (
+                                    fk_columns(back_ref, owner_cls)
+                                    if back_ref
+                                    else (f"{rel_name}_id",)
                                 )
-                                wanted = match(layout.target_columns, val, layout.name)
+                                # Get field column
+                                target_fi = target_cls._fields_.get(field_name)
+                                field_col = (
+                                    (target_fi.spec.column or field_name) if target_fi else field_name
+                                )
+                                val = left.value if left.kind == "name" else None
+                                correlated = join_on(
+                                    fk, target_table, pk_columns(owner_cls), owner_table
+                                )
+                                wanted = BinOp(
+                                    ColumnRef(field_col, target_table), "=", Param(value=val)
+                                )
                                 stack.append(
                                     _StackItem(
                                         "node",
-                                        _exists(layout.name, BinOp(correlated, "AND", wanted)),
+                                        found(
+                                            _exists(target_table, BinOp(correlated, "AND", wanted))
+                                        ),
                                     )
                                 )
                                 i += 1
                                 continue
 
-            # M2: `val in set_relation.field` → EXISTS (SELECT 1 FROM target ...)
-            # e.g. `True in p.variations.active` where variations is Set[ProductVariation]
-            if sql_op == "IN" and right.kind == "rel_chain" and entity_cls is not None:
-                chain = list(right.value)
-                rel_name = chain[-2]
-                field_name = chain[-1]
-                owner_cls = entity_cls
-                rel = owner_cls._relations_.get(rel_name)
-                if rel is not None:
-                    from nextorm.entity import _resolve_entity_target  # noqa: PLC0415
-                    from nextorm.fields import RelationKind  # noqa: PLC0415
+                node = BinOp(to_node(left), sql_op, to_node(right))
+                stack.append(_StackItem("node", node))
+                i += 1
+                continue
 
-                    if rel.spec.kind == RelationKind.SET:
-                        target_cls = _resolve_entity_target(rel.spec.target)
-                        owner_table = owner_cls._table_name_
-                        if target_cls is not None:
-                            target_table = target_cls._table_name_
-                            # Find the back-ref FK column(s) on target
-                            back_ref = back_single(owner_cls, rel, target_cls)
-                            fk = fk_columns(back_ref, owner_cls) if back_ref else (f"{rel_name}_id",)
-                            # Get field column
-                            target_fi = target_cls._fields_.get(field_name)
-                            field_col = (
-                                (target_fi.spec.column or field_name) if target_fi else field_name
-                            )
-                            val = left.value if left.kind == "name" else None
-                            correlated = join_on(fk, target_table, pk_columns(owner_cls), owner_table)
-                            wanted = BinOp(ColumnRef(field_col, target_table), "=", Param(value=val))
-                            stack.append(
-                                _StackItem(
-                                    "node",
-                                    _exists(target_table, BinOp(correlated, "AND", wanted)),
-                                )
-                            )
-                            i += 1
-                            continue
+            # Any remaining instructions on the right-hand-side path are ignored;
+            # raise if they look significant
+            if op.startswith("CALL"):
+                # Attempt to evaluate a free-variable function call at decompile time.
+                # Works for calls like datetime.now(), uuid4(), len(x), etc.
+                # The CALL N instruction expects: [..., func, arg0, ..., argN-1]
+                # (PUSH_NULL before the function is ignored and not on our stack).
+                n_args = instr.argval if isinstance(instr.argval, int) else 0
+                # Pop arguments (top of stack = last arg)
+                args: list[_StackItem] = []
+                for _ in range(n_args):
+                    a = pop()
+                    if a.kind not in ("name", "attr", "rel_chain"):
+                        raise DecompileError(
+                            f"Unsupported bytecode instruction {op!r} in select() filter: "
+                            f"non-constant argument of kind {a.kind!r}. "
+                            "Use db.select(Entity).filter(...) for complex conditions."
+                        )
+                    args.insert(0, a)
+                # Pop the function
+                func_item = pop()
 
-            node = BinOp(to_node(left), sql_op, to_node(right))
-            stack.append(_StackItem("node", node))
-            i += 1
-            continue
-
-        # Any remaining instructions on the right-hand-side path are ignored;
-        # raise if they look significant
-        if op.startswith("CALL"):
-            # Attempt to evaluate a free-variable function call at decompile time.
-            # Works for calls like datetime.now(), uuid4(), len(x), etc.
-            # The CALL N instruction expects: [..., func, arg0, ..., argN-1]
-            # (PUSH_NULL before the function is ignored and not on our stack).
-            n_args = instr.argval if isinstance(instr.argval, int) else 0
-            # Pop arguments (top of stack = last arg)
-            args: list[_StackItem] = []
-            for _ in range(n_args):
-                a = pop()
-                if a.kind not in ("name", "attr", "rel_chain"):
+                # Case 1: column method call — e.g. `u.email.lower()` → FuncCall("LOWER", col)
+                _COL_METHODS = {"lower": "LOWER", "upper": "UPPER", "strip": "TRIM"}
+                if n_args == 0 and func_item.kind == "rel_chain":
+                    chain = list(func_item.value)
+                    method_name = chain[-1]
+                    if method_name in _COL_METHODS:
+                        col_chain = chain[:-1]
+                        sql_func = _COL_METHODS[method_name]
+                        col_item = _StackItem(
+                            "rel_chain" if len(col_chain) > 1 else "attr",
+                            col_chain if len(col_chain) > 1 else col_chain[0],
+                        )
+                        stack.append(_StackItem("func_call", (sql_func, col_item)))
+                        i += 1
+                        continue
                     raise DecompileError(
-                        f"Unsupported bytecode instruction {op!r} in select() filter: "
-                        f"non-constant argument of kind {a.kind!r}. "
+                        f"Unsupported column method '{method_name}' in select() filter. "
                         "Use db.select(Entity).filter(...) for complex conditions."
                     )
-                args.insert(0, a)
-            # Pop the function
-            func_item = pop()
+                if n_args == 0 and func_item.kind == "attr":
+                    method_name = func_item.value
+                    if method_name in _COL_METHODS:
+                        raise DecompileError(
+                            f"Column method {method_name!r} requires attribute"
+                            " context (e.g. u.field.lower())."
+                        )
 
-            # Case 1: column method call — e.g. `u.email.lower()` → FuncCall("LOWER", col)
-            _COL_METHODS = {"lower": "LOWER", "upper": "UPPER", "strip": "TRIM"}
-            if n_args == 0 and func_item.kind == "rel_chain":
-                chain = list(func_item.value)
-                method_name = chain[-1]
-                if method_name in _COL_METHODS:
-                    col_chain = chain[:-1]
-                    sql_func = _COL_METHODS[method_name]
-                    col_item = _StackItem(
-                        "rel_chain" if len(col_chain) > 1 else "attr",
-                        col_chain if len(col_chain) > 1 else col_chain[0],
-                    )
-                    stack.append(_StackItem("func_call", (sql_func, col_item)))
-                    i += 1
-                    continue
-                raise DecompileError(
-                    f"Unsupported column method '{method_name}' in select() filter. "
-                    "Use db.select(Entity).filter(...) for complex conditions."
-                )
-            if n_args == 0 and func_item.kind == "attr":
-                method_name = func_item.value
-                if method_name in _COL_METHODS:
+                # Case 2: free-variable function call — evaluate at compile time
+                if func_item.kind != "name" or not callable(func_item.value):
                     raise DecompileError(
-                        f"Column method {method_name!r} requires attribute"
-                        " context (e.g. u.field.lower())."
+                        f"Unsupported bytecode instruction {op!r} in select() filter. "
+                        "Use db.select(Entity).filter(...) for complex conditions."
                     )
+                # All args must be resolved "name" items
+                evaluated_args = []
+                for a in args:
+                    if a.kind == "name":
+                        evaluated_args.append(a.value)  # pyright: ignore[reportUnknownMemberType]
+                    else:
+                        raise DecompileError(
+                            f"Unsupported bytecode instruction {op!r} in select() filter: "
+                            f"non-constant argument. "
+                            "Use db.select(Entity).filter(...) for complex conditions."
+                        )
+                try:
+                    call_result = func_item.value(*evaluated_args)
+                except Exception as exc:
+                    raise DecompileError(
+                        f"Error evaluating free-variable call at decompile time: {exc}"
+                    ) from exc
+                stack.append(_StackItem("name", call_result))
+                i += 1
+                continue
 
-            # Case 2: free-variable function call — evaluate at compile time
-            if func_item.kind != "name" or not callable(func_item.value):
+            if op.startswith(("BUILD_", "MAKE_")):
                 raise DecompileError(
                     f"Unsupported bytecode instruction {op!r} in select() filter. "
                     "Use db.select(Entity).filter(...) for complex conditions."
                 )
-            # All args must be resolved "name" items
-            evaluated_args = []
-            for a in args:
-                if a.kind == "name":
-                    evaluated_args.append(a.value)  # pyright: ignore[reportUnknownMemberType]
-                else:
-                    raise DecompileError(
-                        f"Unsupported bytecode instruction {op!r} in select() filter: "
-                        f"non-constant argument. "
-                        "Use db.select(Entity).filter(...) for complex conditions."
-                    )
-            try:
-                call_result = func_item.value(*evaluated_args)
-            except Exception as exc:
-                raise DecompileError(
-                    f"Error evaluating free-variable call at decompile time: {exc}"
-                ) from exc
-            stack.append(_StackItem("name", call_result))
+
             i += 1
-            continue
 
-        if op.startswith(("BUILD_", "MAKE_")):
-            raise DecompileError(
-                f"Unsupported bytecode instruction {op!r} in select() filter. "
-                "Use db.select(Entity).filter(...) for complex conditions."
-            )
+        raise DecompileError("The bytecode ends without a result.")  # pragma: no cover
 
-        i += 1
-
-    # Collect any node items remaining on the stack.  In generator expressions,
-    # comparison nodes are moved to and_nodes by POP_JUMP_IF_FALSE.  In a
-    # plain lambda (no jump instructions), the final comparison node stays on
-    # the stack and must be drained here before finalising.
-    for item in stack:
-        if item.kind == "node":
-            and_nodes.append(item.value)
-        elif item.kind == "attr" and not has_yield:
-            # Bare attribute used as a boolean condition in a predicate (non-generator)
-            # e.g. ``lambda pv: pv.product == x and pv.is_default``.
-            # In generator expressions the trailing attr is the yielded value — not a filter.
-            and_nodes.append(BinOp(to_node(item), "=", Literal(value=True)))
-
-    # Finalise any remaining AND group, then combine all OR alternatives
-    _finalize_and_group()
-    if not or_groups:
-        return None, joins
-    result: SqlNode = or_groups[0]
-    for extra in or_groups[1:]:
-        result = BinOp(result, "OR", extra)
-    return result, joins
+    try:
+        condition = graph.condition(branch(0, []))
+    except ValueError as exc:
+        raise DecompileError(
+            "Unsupported condition in query filter, such as 'x if y else z'. "
+            "Use db.select(Entity).filter(...) for complex conditions."
+        ) from exc
+    return condition, joins
 
 
 # ---------------------------------------------------------------------------
@@ -880,10 +930,23 @@ def select[ET: Entity](gen: Generator[ET, None, None]) -> QuerySet[ET]:
 
     qs = db.select(entity_cls)
     for j in joins:
-        qs = qs.join(j.table_name, j.on, join_type=j.join_type)
+        qs = qs.join(j.table_name, j.on, join_type=j.join_type, alias=j.alias)
     if condition is not None:
         qs = qs.filter(condition)
     return qs
+
+
+def _combines_conditions(predicate: Callable[..., Any]) -> bool:  # pyright: ignore[reportUnusedFunction]
+    """Tell whether *predicate* uses ``and``, ``or``, ``not`` or a chained comparison.
+
+    Calling such a predicate with a proxy would let Python itself evaluate these
+    on the SQL nodes, which silently keeps only one of the conditions.
+    """
+    code: types.CodeType | None = getattr(predicate, "__code__", None)
+    return code is not None and any(
+        instr.opname.startswith(("POP_JUMP", "JUMP_IF", "UNARY_NOT"))
+        for instr in dis.get_instructions(code)
+    )
 
 
 def _apply_predicate(  # pyright: ignore[reportUnusedFunction]
@@ -918,7 +981,7 @@ def _apply_predicate(  # pyright: ignore[reportUnusedFunction]
         code, free_vars, entity_cls=entity_cls, func_globals=func_globals
     )
     for j in joins:
-        qs = qs.join(j.table_name, j.on, join_type=j.join_type)
+        qs = qs.join(j.table_name, j.on, join_type=j.join_type, alias=j.alias)
     if condition is not None:
         qs = qs.filter(condition)
     return qs

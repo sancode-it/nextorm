@@ -6,6 +6,16 @@ Changelog
 
 **Fixes:**
 
+- Lambdas and generator expressions no longer select the wrong rows, without an
+  error, for ``not``, parenthesised ``or``, chained comparisons, bare booleans in
+  generators and ``x not in entity.relation``. Where ``where()`` cannot translate
+  a condition with ``and``, ``or`` or ``not``, it now raises ``DecompileError``
+  instead of keeping only a part of it.
+- Following a relation in a filter or in ``order_by`` no longer drops the rows
+  without a related object (``LEFT JOIN``).
+- Two relations to the same table, such as ``author`` and ``editor``, or a
+  reference of an entity to itself, get their own joins.
+- Relation comparisons work in ``where()`` of ``AsyncDatabase`` queries.
 - On MariaDB, assigning a value that is already stored no longer raises
   ``OptimisticCheckError``. Connections use ``CLIENT_FOUND_ROWS``, so ``UPDATE``
   row counts, also those of ``execute()`` and bulk updates, include matched rows

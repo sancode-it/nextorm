@@ -66,6 +66,7 @@ nextorm/              Source package
   _relations.py       Key, foreign-key and join-table columns (DDL and runtime)
   _prefetch.py        Prefetch plan shared by the sync and async query sets
   _delete.py          Cascading delete shared by the sync and async databases
+  _boolean.py         Rebuilds and/or/not from bytecode jumps (decompiler)
   sql/                SQL AST nodes + builders (SQLiteBuilder, PostgresBuilder,
                       MariaDBBuilder) and identifier quoting (identifiers.py)
   schema/             DDL renderer + schema introspection

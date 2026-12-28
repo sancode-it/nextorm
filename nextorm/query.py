@@ -108,15 +108,14 @@ class _OrderAccumulator:
     __slots__ = ("_seen", "joins")
 
     def __init__(self) -> None:
-        self._seen: set[tuple[str, str]] = set()
+        self._seen: set[str] = set()
         self.joins: list[tuple[str, str, str | None, Any]] = []
 
-    def add_join(self, from_table: str, table_name: str, on: Any) -> None:
-        """Add a JOIN if the (from_table, table_name) pair has not been seen yet."""
-        key = (from_table, table_name)
-        if key not in self._seen:
-            self._seen.add(key)
-            self.joins.append(("INNER", table_name, None, on))
+    def add_join(self, table_name: str, alias: str, on: Any) -> None:
+        """Add a JOIN unless *alias*, the table's name in the query, is taken by it."""
+        if alias not in self._seen:
+            self._seen.add(alias)
+            self.joins.append(("LEFT", table_name, None if alias == table_name else alias, on))
 
 
 def _resolve_order_attr(
@@ -124,6 +123,8 @@ def _resolve_order_attr(
     current_table: str,
     name: str,
     accum: _OrderAccumulator,
+    root: Any = None,
+    path: tuple[str, ...] = (),
 ) -> Any:
     """Resolve *name* on *current_cls* for use inside an ``order_by`` lambda.
 
@@ -133,7 +134,7 @@ def _resolve_order_attr(
     * Otherwise *name* is treated as a scalar field and a
       :class:`~nextorm.expr.ColumnExpr` is returned.
     """
-    from nextorm._relations import fk_columns, join_on, pk_columns  # noqa: PLC0415
+    from nextorm._relations import fk_columns, join_name, join_on, pk_columns  # noqa: PLC0415
     from nextorm.entity import _resolve_entity_target  # noqa: PLC0415
     from nextorm.expr import ColumnExpr  # noqa: PLC0415
 
@@ -143,7 +144,8 @@ def _resolve_order_attr(
         if ri.spec.kind == RelationKind.SINGLE:
             target_cls = _resolve_entity_target(ri.spec.target)
             if target_cls is not None:  # pragma: no branch
-                target_table: str = target_cls._table_name_
+                root = root or current_cls
+                target_table = join_name(root, (*path, name))
                 if target_cls._pk_fields_:  # pragma: no branch
                     on = join_on(
                         fk_columns(ri, target_cls),
@@ -151,8 +153,8 @@ def _resolve_order_attr(
                         pk_columns(target_cls),
                         target_table,
                     )
-                    accum.add_join(current_table, target_table, on)
-                return _OrderByRelProxy(target_cls, target_table, accum)
+                    accum.add_join(target_cls._table_name_, target_table, on)
+                return _OrderByRelProxy(target_cls, target_table, accum, root, (*path, name))
 
     fields: dict[str, Any] = getattr(current_cls, "_fields_", {})
     col = fields[name].spec.column or name if name in fields else name
@@ -168,9 +170,18 @@ class _OrderByRelProxy:
     step returns a :class:`~nextorm.expr.ColumnExpr`.
     """
 
-    __slots__ = ("_accum", "_current_cls", "_current_table")
+    __slots__ = ("_accum", "_current_cls", "_current_table", "_path", "_root")
 
-    def __init__(self, current_cls: Any, current_table: str, accum: _OrderAccumulator) -> None:
+    def __init__(
+        self,
+        current_cls: Any,
+        current_table: str,
+        accum: _OrderAccumulator,
+        root: Any,
+        path: tuple[str, ...],
+    ) -> None:
+        object.__setattr__(self, "_root", root)
+        object.__setattr__(self, "_path", path)
         object.__setattr__(self, "_current_cls", current_cls)
         object.__setattr__(self, "_current_table", current_table)
         object.__setattr__(self, "_accum", accum)
@@ -179,7 +190,14 @@ class _OrderByRelProxy:
         current_cls = object.__getattribute__(self, "_current_cls")
         current_table = object.__getattribute__(self, "_current_table")
         accum = object.__getattribute__(self, "_accum")
-        return _resolve_order_attr(current_cls, current_table, name, accum)
+        return _resolve_order_attr(
+            current_cls,
+            current_table,
+            name,
+            accum,
+            object.__getattribute__(self, "_root"),
+            object.__getattribute__(self, "_path"),
+        )
 
 
 class _OrderByProxy:
@@ -538,14 +556,15 @@ class QuerySet[ET: Entity]:
             qs.where(lambda pv: pv.active)
         """
         # First try bytecode decompilation (supports M2M, bool attrs, method calls).
-        from nextorm.generators import DecompileError, _apply_predicate  # noqa: PLC0415
+        from nextorm.generators import DecompileError, _apply_predicate, _combines_conditions  # noqa: PLC0415
 
         entity_cls = getattr(self._table, "entity_cls", None)
         if entity_cls is not None:
             try:
                 return _apply_predicate(self, predicate, entity_cls)  # type: ignore[no-any-return]
             except DecompileError:
-                pass  # fall through to proxy-based approach
+                if _combines_conditions(predicate):
+                    raise  # the proxy would drop a part of the condition
 
         # Fallback: proxy-based evaluation for simple conditions.
         proxy = EntityProxy(self._table.name, self._entity_class)

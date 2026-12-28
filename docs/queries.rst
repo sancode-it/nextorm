@@ -305,12 +305,19 @@ NextORM sees the comparison, and ``filter()`` rejects the result.  Use
 ``== None`` and ``!= None`` mean ``IS NULL`` and ``IS NOT NULL`` in all these
 forms too, but linters flag them.
 
-.. warning::
+Conditions in lambdas and generators
+------------------------------------
 
-   Lambdas and generator expressions do not yet honour ``not`` in front of a
-   combined condition, or parentheses around ``or``.  ``(a or b) and c`` and
-   ``not (a or b)`` select the wrong rows without an error.  Combine column
-   expressions with ``|``, ``&`` and ``~`` in ``filter()`` for these.
+``and``, ``or``, ``not``, parentheses, chained comparisons (``0 < p.price < 9``)
+and bare booleans (``p.active``) keep their Python meaning.  A conditional
+expression (``x if y else z``) is not supported.
+
+``NULL`` follows SQL, not Python: a comparison with a missing value is neither
+true nor false, so neither ``p.price == 1`` nor ``not (p.price == 1)`` selects a
+row without a price.  Add ``p.price is None or ...`` to include it.
+
+Following a relation (``c.post.title``) keeps the rows that have no related
+object in play: ``c.post is None or c.post.title == "a"`` selects them.
 
 Eager loading (prefetch)
 ------------------------

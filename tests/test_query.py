@@ -881,7 +881,7 @@ def test_order_by_lambda_relation_pk_target(tmp_path: Any) -> None:
     # Should return a proxy for _ChainO2OChild and have registered the JOIN
     assert len(accum.joins) == 1
     _join_type, _table_name, _alias, on_node = accum.joins[0]
-    assert _join_type == "INNER"
+    assert _join_type == "LEFT"
     assert _table_name == _ChainO2OChild._table_name_
     assert isinstance(on_node, BinOp)
     # Continue chaining: .note should be a plain ColumnExpr on the child table

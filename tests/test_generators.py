@@ -598,8 +598,7 @@ def test_decompile_bound_variable_attr() -> None:
     # That triggers the else: branch in the LOAD_ATTR handler.
     gen = (w for w in GenWidget if w.name == t.prefix)
     assert isinstance(gen, types.GeneratorType)
-    # _decompile_condition should run without error (it produces possibly wrong SQL
-    # because 'prefix' is treated as a column name, but coverage is what matters here)
+    # The attribute is read from the bound value while decompiling
     condition, _ = _decompile_condition(gen.gi_code, {"t": t, "GenWidget": GenWidget})
     assert condition is not None
 
@@ -609,18 +608,12 @@ def test_decompile_bound_variable_attr() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_select_bare_bool_field_not_added_to_condition() -> None:
-    """A bare boolean field (no explicit comparison) is silently ignored.
-
-    In Python 3.13, ``if w.active`` pushes an 'attr' item (not a 'node') on
-    the virtual decompiler stack.  Since only 'node' items are added to the
-    condition, no WHERE clause is generated and all rows are returned.  This
-    covers the ``item.kind != 'node'`` branch in the POP_JUMP_IF_TRUE handler.
-    """
-    result = select(w for w in GenWidget if w.active)
-    rows = result.fetch_all()
-    # No SQL condition generated → all rows returned
-    assert len(rows) == 3
+def test_select_bare_bool_field() -> None:
+    """A bare boolean field filters on it being true."""
+    rows = select(w for w in GenWidget if w.active).fetch_all()
+    assert {w.name for w in rows} == {"cheap", "expensive"}
+    rows = select(w for w in GenWidget if not w.active).fetch_all()
+    assert [w.name for w in rows] == ["inactive"]
 
 
 def test_select_or_filter() -> None:
