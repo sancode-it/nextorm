@@ -156,6 +156,25 @@ pdm format         # ruff format
 pdm docs-html      # build Sphinx docs
 ```
 
+### Pre-commit hook
+
+To run the ruff checks automatically on staged Python files before each
+commit, enable the repository's optional Git hook once in your clone:
+
+```sh
+  git config core.hooksPath .githooks
+```
+
+The hook checks the staged contents without modifying files.
+First it checks for formatting issues and then for remaining linting issues.
+It runs Ruff with `pdm run`.
+
+Because it checks staged files rather than the working directory,
+`ruff check --fix` may not report or fix the staged errors if the working
+copy has changed.
+
+Stage the corrected files with `git add` before retrying.
+
 ## Acknowledgements
 
 NextORM's API design and query DSL are heavily inspired by

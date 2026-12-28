@@ -9,23 +9,17 @@ tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/morepath-ruff.XXXXXX") ||
     abort 'Ruff pre-commit check: could not create a temporary directory.'
 trap 'rm -rf "$tmpdir"' EXIT
 
-list_file=$tmpdir/staged-files
-staged_file=$tmpdir/staged
-formatted_file=$tmpdir/formatted
-
-# Write the list to a file first so a git failure is not silently ignored.
+# NUL-separated paths can't be kept in a shell variable, so go through a file.
+# Writing to a file also makes a git failure visible.
 git diff --cached --name-only --diff-filter=ACMR -z -- '*.py' '*.pyi' \
-    >"$list_file" ||
+    >"$tmpdir/files" ||
     abort 'Ruff pre-commit check: could not list the staged files.'
-
+# Not mapfile, which the Bash 3.2 shipped with macOS doesn't have.
 python_files=()
 while IFS= read -r -d '' path; do
     python_files+=("$path")
-done <"$list_file"
-
-if (( ${#python_files[@]} == 0 )); then
-    exit 0
-fi
+done <"$tmpdir/files"
+(( ${#python_files[@]} )) || exit 0
 
 # report <label> <fix label> <fix command> <files...>
 report() {
@@ -42,24 +36,21 @@ format_files=()
 lint_files=()
 
 for path in "${python_files[@]}"; do
-    git show ":$path" >"$staged_file" ||
+    git show ":$path" >"$tmpdir/staged" ||
         abort "Could not read the staged content of $path."
 
-    # Format the staged content; a non-zero exit is a real failure here
-    # (for example a syntax error or a broken config).
-    # --force-exclude makes ruff honor its exclude settings for stdin input.
+    # Format the staged content. --force-exclude applies exclude settings to
+    # stdin input. A failure (syntax error, broken config) is an error, not a finding.
     errors=$(pdm run ruff format --force-exclude --stdin-filename "$path" - \
-        <"$staged_file" 2>&1 >"$formatted_file") ||
+        <"$tmpdir/staged" 2>&1 >"$tmpdir/formatted") ||
         abort "Ruff format failed on $path:" "$errors"
 
-    if ! cmp -s "$staged_file" "$formatted_file"; then
-        format_files+=("$path")
-    fi
+    cmp -s "$tmpdir/staged" "$tmpdir/formatted" || format_files+=("$path")
 
-    # Lint the formatted content, so that violations the formatter
-    # fixes anyway (e.g. trailing whitespace) are not reported twice.
-    output=$(pdm run ruff check --force-exclude --no-fix \
-        --stdin-filename "$path" - <"$formatted_file" 2>&1)
+    # Lint the formatted content, so problems the formatter fixes anyway
+    # (e.g. trailing whitespace) are not reported twice.
+    output=$(pdm run ruff check --force-exclude --no-fix --stdin-filename "$path" \
+        - <"$tmpdir/formatted" 2>&1)
     case $? in
         0) ;;
         1) lint_files+=("$path") ;;
@@ -67,14 +58,16 @@ for path in "${python_files[@]}"; do
     esac
 done
 
-if (( ${#format_files[@]} || ${#lint_files[@]} )); then
-    printf '%s\n' 'Ruff checks failed - no files were changed.'
-    if (( ${#format_files[@]} )); then
-        report 'Needs formatting' 'Fix with' 'pdm run ruff format' "${format_files[@]}"
-    fi
-    if (( ${#lint_files[@]} )); then
-        report 'Lint errors' 'Try' 'pdm run ruff check --fix' "${lint_files[@]}"
-    fi
-    printf '\n%s\n' 'Review and stage the fixes, then retry the commit.'
-    exit 1
+if (( ${#format_files[@]} == 0 && ${#lint_files[@]} == 0 )); then
+    exit 0
 fi
+
+printf '%s\n' 'Ruff checks failed - no files were changed.'
+if (( ${#format_files[@]} )); then
+    report 'Needs formatting' 'Fix with' 'pdm run ruff format' "${format_files[@]}"
+fi
+if (( ${#lint_files[@]} )); then
+    report 'Lint errors' 'Try' 'pdm run ruff check --fix' "${lint_files[@]}"
+fi
+printf '\n%s\n' 'Review and stage the fixes, then retry the commit.'
+exit 1

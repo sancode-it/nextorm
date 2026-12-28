@@ -138,6 +138,7 @@ were created with one foreign key per column of a composite primary key.
 - CI: the new ``test-db`` job runs the whole test suite on Python 3.12–3.15
   with PostgreSQL and MariaDB service containers and requires 100% branch
   coverage on Python 3.14.
+- Update ``pre-commit`` git hook for Ruff.
 
 
 0.5.2 — 2026-12-18
