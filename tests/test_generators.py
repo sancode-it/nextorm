@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dis
 import types  # noqa: TC003
 from typing import TYPE_CHECKING
 
@@ -23,9 +24,10 @@ from nextorm.generators import (
     sum,
 )
 from nextorm.session import db_session
+from nextorm.sql.nodes import BinOp, ColumnRef, Param
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 # ---------------------------------------------------------------------------
 # Module-level DB so select() can discover it via sys.modules scan.
@@ -537,6 +539,34 @@ def test_decompile_condition_no_filter_returns_none() -> None:
     condition, _ = _decompile_condition(code, {})
     assert condition is None
     assert _ == []
+
+
+def test_decompile_store_fast_load_fast_tuple_argval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Python 3.13's combined iteration opcode with tuple argval decompiles."""
+    gen = (w for w in GenWidget if w.price > 50)
+    assert isinstance(gen, types.GeneratorType)
+    instructions = list(dis.get_instructions(gen.gi_code))
+
+    for i, instr in enumerate(instructions):
+        if instr.opname == "STORE_FAST_LOAD_FAST":
+            instructions[i] = instr._replace(argval=("w", "w"))
+            break
+        if instr.opname == "STORE_FAST":
+            instructions[i] = instr._replace(opname="STORE_FAST_LOAD_FAST", argval=("w", "w"))
+            if instructions[i + 1].opname == "LOAD_FAST":
+                instructions.pop(i + 1)
+            break
+    else:
+        raise AssertionError("No iteration store instruction found")
+
+    def get_instructions(_: types.CodeType) -> Iterator[dis.Instruction]:
+        return iter(instructions)
+
+    monkeypatch.setattr("nextorm.generators.dis.get_instructions", get_instructions)
+    condition, _ = _decompile_condition(gen.gi_code, {})
+    assert condition == BinOp(ColumnRef("price"), ">", Param(value=50))
 
 
 def test_decompile_is_none_condition() -> None:

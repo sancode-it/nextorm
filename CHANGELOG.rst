@@ -142,6 +142,11 @@ were created with one foreign key per column of a composite primary key.
   coverage on Python 3.14.
 - Update ``pre-commit`` git hook for Ruff.
 
+**Tests:**
+
+- Add a cross-runtime test for Python 3.13's tuple-valued
+  ``STORE_FAST_LOAD_FAST`` opcode.
+
 
 0.5.2 — 2026-12-18
 ------------------
