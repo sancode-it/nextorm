@@ -11,6 +11,8 @@ import sys
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
+from nextorm.exceptions import OptimisticCheckError
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -45,6 +47,7 @@ __all__ = [
 
 #: ``CLIENT_FOUND_ROWS`` of the MySQL protocol.
 _CLIENT_FOUND_ROWS = 2
+_ER_CHECKREAD = 1020
 
 
 def _with_found_rows(kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -55,6 +58,11 @@ def _with_found_rows(kwargs: dict[str, Any]) -> dict[str, Any]:
     optimistic check.
     """
     return {**kwargs, "client_flag": kwargs.get("client_flag", 0) | _CLIENT_FOUND_ROWS}
+
+
+def _translate_optimistic_check(exc: Exception) -> None:
+    if exc.args[:1] == (_ER_CHECKREAD,):
+        raise OptimisticCheckError("MariaDB detected a concurrent update.") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -86,7 +94,11 @@ class MariaDBSyncCursor(SyncCursor):
         parameters: Sequence[Any] | Mapping[str, Any] = (),
     ) -> None:
         args = dict(parameters) if isinstance(parameters, Mapping) else tuple(parameters)
-        self._cursor.execute(sql, args)
+        try:
+            self._cursor.execute(sql, args)
+        except Exception as exc:
+            _translate_optimistic_check(exc)
+            raise
 
     def executemany(
         self,
@@ -241,7 +253,11 @@ class MariaDBAsyncCursor(AsyncCursor):
         sql: str,
         parameters: Sequence[Any] | Mapping[str, Any] = (),
     ) -> None:
-        await self._cursor.execute(sql, parameters)
+        try:
+            await self._cursor.execute(sql, parameters)
+        except Exception as exc:
+            _translate_optimistic_check(exc)
+            raise
 
     async def executemany(
         self,

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from nextorm import OptimisticCheckError
 from nextorm.providers.base import SyncCursor
 from nextorm.providers.mariadb import (
     MariaDBAsyncConnection,
@@ -104,6 +105,22 @@ def test_sync_cursor_execute_with_mapping_params() -> None:
     cursor = MariaDBSyncCursor(mock_cur)
     cursor.execute("SELECT %(value)s", {"value": 1})
     mock_cur.execute.assert_called_once_with("SELECT %(value)s", {"value": 1})
+
+
+def test_sync_cursor_translates_record_changed_error() -> None:
+    mock_cur = _mock_sync_cursor()
+    mock_cur.execute.side_effect = Exception(1020, "Record has changed")
+    cursor = MariaDBSyncCursor(mock_cur)
+    with pytest.raises(OptimisticCheckError):
+        cursor.execute("UPDATE t SET value = 1")
+
+
+def test_sync_cursor_preserves_other_errors() -> None:
+    mock_cur = _mock_sync_cursor()
+    mock_cur.execute.side_effect = Exception(999, "Other error")
+    cursor = MariaDBSyncCursor(mock_cur)
+    with pytest.raises(Exception, match="Other error"):
+        cursor.execute("UPDATE t SET value = 1")
 
 
 def test_sync_cursor_executemany() -> None:
@@ -371,6 +388,28 @@ def test_async_cursor_execute_unit() -> None:
         cursor = MariaDBAsyncCursor(mock_cur)
         await cursor.execute("SELECT 1")
         mock_cur.execute.assert_called_once_with("SELECT 1", ())
+
+    run(_run())
+
+
+def test_async_cursor_translates_record_changed_error() -> None:
+    async def _run() -> None:
+        mock_cur = _mock_async_cursor()
+        mock_cur.execute.side_effect = Exception(1020, "Record has changed")
+        cursor = MariaDBAsyncCursor(mock_cur)
+        with pytest.raises(OptimisticCheckError):
+            await cursor.execute("UPDATE t SET value = 1")
+
+    run(_run())
+
+
+def test_async_cursor_preserves_other_errors() -> None:
+    async def _run() -> None:
+        mock_cur = _mock_async_cursor()
+        mock_cur.execute.side_effect = Exception(999, "Other error")
+        cursor = MariaDBAsyncCursor(mock_cur)
+        with pytest.raises(Exception, match="Other error"):
+            await cursor.execute("UPDATE t SET value = 1")
 
     run(_run())
 

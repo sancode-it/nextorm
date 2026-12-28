@@ -6,6 +6,8 @@ Changelog
 
 **Fixes:**
 
+- On MariaDB, concurrent updates now raise ``OptimisticCheckError`` instead of
+  leaking the provider-specific ``OperationalError`` for error ``1020``.
 - Lambdas and generator expressions no longer select the wrong rows, without an
   error, for ``not``, parenthesised ``or``, chained comparisons, bare booleans in
   generators and ``x not in entity.relation``. Where ``where()`` cannot translate
