@@ -603,6 +603,99 @@ def test_decompile_return_const(
     assert condition == expected
 
 
+def _instruction(
+    opname: str,
+    offset: int,
+    *,
+    arg: int | None = None,
+    argval: object = None,
+) -> dis.Instruction:
+    base = next(dis.get_instructions((lambda: True).__code__))
+    return base._replace(
+        opname=opname,
+        opcode=0,
+        arg=arg,
+        argval=argval,
+        offset=offset,
+        starts_line=None,
+    )
+
+
+def _get_instructions(
+    instructions: list[dis.Instruction],
+) -> Callable[[types.CodeType], Iterator[dis.Instruction]]:
+    def get(_: types.CodeType) -> Iterator[dis.Instruction]:
+        return iter(instructions)
+
+    return get
+
+
+def test_decompile_backward_pop_jump_bool_rejects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A backward true jump on a known true value rejects the row."""
+    instructions = [
+        _instruction("LOAD_CONST", 0, argval=True),
+        _instruction("POP_JUMP_IF_TRUE", 2, argval=0),
+        _instruction("RETURN_VALUE", 4),
+    ]
+    monkeypatch.setattr("nextorm.generators.dis.get_instructions", _get_instructions(instructions))
+    condition, _ = _decompile_condition((lambda: True).__code__, {})
+    assert condition == BinOp(Literal(1), "=", Literal(0))
+
+
+def test_decompile_backward_pop_jump_true_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A backward true jump follows the false outcome of a column condition."""
+    instructions = [
+        _instruction("LOAD_FAST", 0, argval=".0"),
+        _instruction("LOAD_ATTR", 2, argval="active"),
+        _instruction("POP_JUMP_IF_TRUE", 4, argval=0),
+        _instruction("NOP", 6),
+        _instruction("RETURN_VALUE", 8),
+    ]
+    monkeypatch.setattr("nextorm.generators.dis.get_instructions", _get_instructions(instructions))
+    condition, _ = _decompile_condition((lambda: True).__code__, {})
+    assert condition == BinOp(ColumnRef("active"), "!=", Literal(True))
+
+
+def test_decompile_backward_pop_jump_false_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A backward false jump follows the true outcome of a column condition."""
+    instructions = [
+        _instruction("LOAD_FAST", 0, argval=".0"),
+        _instruction("LOAD_ATTR", 2, argval="active"),
+        _instruction("POP_JUMP_IF_FALSE", 4, argval=0),
+        _instruction("NOP", 6),
+        _instruction("RETURN_VALUE", 8),
+    ]
+    monkeypatch.setattr("nextorm.generators.dis.get_instructions", _get_instructions(instructions))
+    condition, _ = _decompile_condition((lambda: True).__code__, {})
+    assert condition == BinOp(ColumnRef("active"), "=", Literal(True))
+
+
+def test_decompile_stack_rotation_opcodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DUP_TOP, ROT_TWO and ROT_THREE preserve the stack for decompilation."""
+    instructions = [
+        _instruction("LOAD_FAST", 0, argval=".0"),
+        _instruction("LOAD_ATTR", 2, argval="active"),
+        _instruction("LOAD_CONST", 4, argval=1),
+        _instruction("DUP_TOP", 6),
+        _instruction("ROT_TWO", 8),
+        _instruction("ROT_THREE", 10),
+        _instruction("POP_TOP", 12),
+        _instruction("POP_TOP", 14),
+        _instruction("POP_JUMP_IF_FALSE", 16, argval=20),
+        _instruction("NOP", 18),
+        _instruction("RETURN_VALUE", 20),
+    ]
+    monkeypatch.setattr("nextorm.generators.dis.get_instructions", _get_instructions(instructions))
+    condition, _ = _decompile_condition((lambda: True).__code__, {})
+    assert condition is None
+
+
 def test_decompile_is_none_condition() -> None:
     """is None / is not None conditions should decompile correctly."""
     gen = (w for w in GenWidget if w.active is not None)
