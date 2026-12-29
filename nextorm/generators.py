@@ -102,8 +102,8 @@ _COMPARE_OPS: dict[str, str] = {
 _RICH_COMPARE_CODES: dict[int, str] = {
     0: "<",
     1: "<=",
-    2: "==",
-    3: "!=",
+    2: "=",
+    3: "<>",
     4: ">",
     5: ">=",
 }
@@ -396,6 +396,7 @@ def _decompile_condition(
         key = (start, tuple(id(item) for item in stack))
         if key not in blocks:
             # the stack is kept so that the ids in the key stay unique
+            blocks[key] = (stack, REJECT)
             blocks[key] = (stack, run(start, list(stack)))
         return blocks[key][1]
 
@@ -407,8 +408,16 @@ def _decompile_condition(
 
         def test(condition: SqlNode, tested: _StackItem, if_true: int, if_false: int) -> int:
             """Follow both outcomes of *condition*; copies of *tested* know which."""
-            when_true = branch(if_true, [true_item if x is tested else x for x in stack])
-            when_false = branch(if_false, [false_item if x is tested else x for x in stack])
+            when_true = (
+                REJECT
+                if if_true == REJECT
+                else branch(if_true, [true_item if x is tested else x for x in stack])
+            )
+            when_false = (
+                REJECT
+                if if_false == REJECT
+                else branch(if_false, [false_item if x is tested else x for x in stack])
+            )
             return graph.add(condition, when_true, when_false)
 
         while i < len(instructions):
@@ -444,10 +453,16 @@ def _decompile_condition(
                 jumps_if_true = op.endswith("IF_TRUE")
                 value = truth(tested)
                 if isinstance(value, bool):
+                    if target < i and value == jumps_if_true:
+                        return REJECT
                     i = target if value == jumps_if_true else i + 1
                     continue
                 if jumps_if_true:
+                    if target < i:
+                        return test(value, tested, REJECT, i + 1)
                     return test(value, tested, target, i + 1)
+                if target < i:
+                    return test(value, tested, i + 1, REJECT)
                 return test(value, tested, i + 1, target)
 
             if op in ("JUMP_IF_TRUE_OR_POP", "JUMP_IF_FALSE_OR_POP"):  # pragma: no cover — PyPy
@@ -477,6 +492,21 @@ def _decompile_condition(
             if op == "SWAP":
                 if instr.arg is not None and len(stack) >= instr.arg:  # pragma: no branch
                     stack[-1], stack[-instr.arg] = stack[-instr.arg], stack[-1]
+                i += 1
+                continue
+            if op == "DUP_TOP":
+                if stack:  # pragma: no branch
+                    stack.append(stack[-1])
+                i += 1
+                continue
+            if op == "ROT_TWO":
+                if len(stack) >= 2:  # pragma: no branch
+                    stack[-2], stack[-1] = stack[-1], stack[-2]
+                i += 1
+                continue
+            if op == "ROT_THREE":
+                if len(stack) >= 3:  # pragma: no branch
+                    stack[-3], stack[-2], stack[-1] = stack[-1], stack[-3], stack[-2]
                 i += 1
                 continue
             if op == "POP_TOP":

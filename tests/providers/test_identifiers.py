@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -82,6 +83,8 @@ def test_insert_read_update_delete(db: Database) -> None:
 
 
 async def test_async(db: Database, provider: str) -> None:
+    if provider == "mariadb" and sys.implementation.name == "pypy":
+        pytest.skip("asyncmy-backed MariaDB integration requires CPython")
     adb = AsyncDatabase(entities=ENTITIES)
     await adb.bind(provider, **connect_kwargs(provider))
     await adb.generate_mapping(create_tables=True)

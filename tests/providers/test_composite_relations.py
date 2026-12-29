@@ -255,6 +255,8 @@ class TestStringExists:
 
 
 async def test_async(db: Database, provider: str) -> None:
+    if provider == "mariadb" and sys.implementation.name == "pypy":
+        pytest.skip("asyncmy-backed MariaDB integration requires CPython")
     _fill(db)
     with db_session:
         _order(db).tags.add(db.select(CmpTag).filter(name="x").fetch_all()[0])

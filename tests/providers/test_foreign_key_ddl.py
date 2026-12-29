@@ -7,6 +7,7 @@ Uses the same environment variables as ``test_postgres.py`` and
 from __future__ import annotations
 
 import os
+import sys
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -168,6 +169,8 @@ def test_migration_files(db: Database, provider: str, tmp_path: Path) -> None:
 
 
 async def test_async_create_and_drop(db: Database, provider: str) -> None:
+    if provider == "mariadb" and sys.implementation.name == "pypy":
+        pytest.skip("asyncmy-backed MariaDB integration requires CPython")
     async_db = AsyncDatabase(entities=ENTITIES)
     await async_db.bind(provider, **_KWARGS[provider]())
     await async_db.generate_mapping(create_tables=True)

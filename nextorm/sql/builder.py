@@ -239,12 +239,12 @@ class SQLBuilder(ABC):
 
         # "= NULL" matches nothing: filter(x=None) and x == None mean IS NULL
         if (
-            node.op in ("=", "<>", "!=")
+            node.op in ("=", "<>", "!=", "IS", "IS NOT")
             and isinstance(node.right, (_Param, Literal))
             and node.right.value is None
         ):
             self._emit(node.left, parts, params)
-            parts.append(" IS NULL" if node.op == "=" else " IS NOT NULL")
+            parts.append(" IS NULL" if node.op in ("=", "IS") else " IS NOT NULL")
             return
 
         if (

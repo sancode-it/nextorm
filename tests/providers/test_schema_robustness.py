@@ -5,6 +5,7 @@ The PostgreSQL and MariaDB variants are skipped when the server is not reachable
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -94,6 +95,8 @@ def test_failed_ddl_is_rolled_back(db: Database) -> None:
 
 
 async def test_async_failed_statements_and_explicit_ids(db: Database, provider: str) -> None:
+    if provider == "mariadb" and sys.implementation.name == "pypy":
+        pytest.skip("asyncmy-backed MariaDB integration requires CPython")
     adb = AsyncDatabase(entities=ENTITIES)
     await adb.bind(provider, **connect_kwargs(provider))
     await adb.generate_mapping(create_tables=True)
@@ -158,6 +161,8 @@ class TestTransactions:
         assert db.select(RobIndexed).count() == 1
 
     async def test_async_raw_sql_in_session_is_committed(self, db: Database, provider: str) -> None:
+        if provider == "mariadb" and sys.implementation.name == "pypy":
+            pytest.skip("asyncmy-backed MariaDB integration requires CPython")
         adb = AsyncDatabase(entities=ENTITIES)
         await adb.bind(provider, **connect_kwargs(provider))
         await adb.generate_mapping()

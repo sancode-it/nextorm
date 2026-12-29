@@ -24,7 +24,7 @@ from nextorm.generators import (
     sum,
 )
 from nextorm.session import db_session
-from nextorm.sql.nodes import BinOp, ColumnRef, Param
+from nextorm.sql.nodes import BinOp, ColumnRef, Literal, Param
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -520,7 +520,7 @@ def test_cross_runtime_bytecode_normalizers() -> None:
     assert _resolve_freevar_name(".0", ("expected",), None) == ".0"
     assert _resolve_freevar_name(".0", ("expected",), 2) == ".0"
 
-    assert _compare_sql_operator("<", 2, True) == "=="
+    assert _compare_sql_operator("<", 2, True) == "="
     assert _compare_sql_operator(4, 0, False) == ">"
     assert _compare_sql_operator("==", 2, False) == "="
 
@@ -567,6 +567,40 @@ def test_decompile_store_fast_load_fast_tuple_argval(
     monkeypatch.setattr("nextorm.generators.dis.get_instructions", get_instructions)
     condition, _ = _decompile_condition(gen.gi_code, {})
     assert condition == BinOp(ColumnRef("price"), ">", Param(value=50))
+
+
+@pytest.mark.parametrize(
+    ("argval", "expected"),
+    [
+        (True, None),
+        (False, BinOp(Literal(1), "=", Literal(0))),
+    ],
+)
+def test_decompile_return_const(
+    monkeypatch: pytest.MonkeyPatch,
+    argval: bool,
+    expected: object,
+) -> None:
+    """Python 3.14's constant-return opcode chooses the row outcome."""
+
+    def constant(_: object) -> bool:
+        return True
+
+    code = constant.__code__
+    instructions = list(dis.get_instructions(code))
+    return_index = next(
+        i for i, instr in enumerate(instructions) if instr.opname in ("RETURN_VALUE", "RETURN_CONST")
+    )
+    instructions[return_index] = instructions[return_index]._replace(
+        opname="RETURN_CONST", argval=argval
+    )
+
+    def get_instructions(_: types.CodeType) -> Iterator[dis.Instruction]:
+        return iter(instructions)
+
+    monkeypatch.setattr("nextorm.generators.dis.get_instructions", get_instructions)
+    condition, _ = _decompile_condition(code, {})
+    assert condition == expected
 
 
 def test_decompile_is_none_condition() -> None:

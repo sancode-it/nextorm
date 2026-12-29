@@ -8,6 +8,7 @@ is not reachable.
 from __future__ import annotations
 
 import os
+import sys
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -111,6 +112,8 @@ def db(provider: str) -> Generator[Database, None, None]:
 
 @pytest.fixture
 async def adb(provider: str, db: Database) -> AsyncGenerator[AsyncDatabase, None]:
+    if provider == "mariadb" and sys.implementation.name == "pypy":
+        pytest.skip("asyncmy-backed MariaDB integration requires CPython")
     database = AsyncDatabase(entities=ENTITIES)
     await database.bind(provider, **_connect_kwargs(provider))
     # Each connection to ":memory:" is a new database, so create the tables here too

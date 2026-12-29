@@ -557,9 +557,10 @@ def test_async_provider_name_unit() -> None:
 def test_async_provider_connect_unit() -> None:
     async def _run() -> None:
         mock_raw = MagicMock()
+        mock_asyncmy = SimpleNamespace(connect=AsyncMock(return_value=mock_raw))
         with (
             patch("nextorm.providers.mariadb._ensure_asyncmy_runtime_supported"),
-            patch("asyncmy.connect", new_callable=AsyncMock, return_value=mock_raw),
+            patch.dict("sys.modules", {"asyncmy": mock_asyncmy}),
         ):
             p = MariaDBAsyncProvider()
             conn = await p.connect(host="localhost", user="root", password="", database="test")

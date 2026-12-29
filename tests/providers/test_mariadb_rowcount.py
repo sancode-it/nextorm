@@ -5,6 +5,7 @@ Skipped when no server is reachable.
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING
 
 import pymysql
@@ -69,6 +70,8 @@ def test_a_concurrent_change_is_still_detected(db: Database) -> None:
 
 
 async def test_async_assigning_the_stored_value(db: Database) -> None:
+    if sys.implementation.name == "pypy":
+        pytest.skip("asyncmy-backed MariaDB integration requires CPython")
     adb = AsyncDatabase(entities=[FoundRow])
     await adb.bind("mariadb", **connect_kwargs("mariadb"))
     await adb.generate_mapping()

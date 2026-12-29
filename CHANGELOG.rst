@@ -6,6 +6,8 @@ Changelog
 
 **Fixes:**
 
+- Generator-expression comparisons and ``is None`` filters now use valid SQL
+  on PyPy.
 - On MariaDB, concurrent updates now raise ``OptimisticCheckError`` instead of
   leaking the provider-specific ``OperationalError`` for error ``1020``.
 - Lambdas and generator expressions no longer select the wrong rows, without an
@@ -144,8 +146,8 @@ were created with one foreign key per column of a composite primary key.
 
 **Tests:**
 
-- Add a cross-runtime test for Python 3.13's tuple-valued
-  ``STORE_FAST_LOAD_FAST`` opcode.
+- Add cross-runtime tests for Python 3.13's tuple-valued
+  ``STORE_FAST_LOAD_FAST`` opcode and Python 3.14's ``RETURN_CONST`` opcode.
 
 
 0.5.2 — 2026-12-18
