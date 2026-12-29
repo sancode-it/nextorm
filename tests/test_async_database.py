@@ -7,7 +7,7 @@ import io
 import os
 import sys
 import typing
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -810,6 +810,35 @@ async def test_del_closes_open_connection() -> None:
     assert db._connection is not None
     db.__del__()
     assert db._connection is None
+
+
+def test_del_does_not_join_worker_thread() -> None:
+    """__del__ must not synchronously join a worker thread."""
+
+    class _Thread:
+        joined = False
+
+        def join(self, timeout: float | None = None) -> None:
+            self.joined = True
+
+    def _stop(self: Any) -> None:
+        pass
+
+    thread = _Thread()
+    inner = type(
+        "_Inner",
+        (),
+        {
+            "_connection": None,
+            "_thread": thread,
+            "stop": _stop,
+        },
+    )()
+    db = AsyncDatabase()
+    db._connection = cast("Any", type("_Conn", (), {"_conn": inner})())
+    db.__del__()
+    assert db._connection is None
+    assert thread.joined is False
 
 
 # ---------------------------------------------------------------------------

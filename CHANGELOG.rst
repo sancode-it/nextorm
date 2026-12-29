@@ -6,6 +6,9 @@ Changelog
 
 **Fixes:**
 
+- ``AsyncDatabase`` cleanup no longer deadlocks Python 3.12 when aiosqlite
+  worker-thread startup or shutdown races with garbage collection. Destructor
+  cleanup sends the shutdown sentinel without synchronously joining the worker.
 - Generator-expression comparisons and ``is None`` filters now use valid SQL
   on PyPy.
 - On MariaDB, concurrent updates now raise ``OptimisticCheckError`` instead of

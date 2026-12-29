@@ -195,14 +195,13 @@ class AsyncDatabase:
         if hasattr(inner, "_thread"):
             # aiosqlite path: set _connection=None to suppress aiosqlite's own
             # ResourceWarning and prevent a double-close in close_and_stop(), then
-            # call stop() to send the shutdown sentinel to the worker thread, and
-            # join() so the thread finishes before the event loop can close.
+            # call stop() to send the shutdown sentinel to the worker thread.
+            # Never join here: Python 3.12's join timeout can still block during
+            # thread bootstrap or shutdown.
             with contextlib.suppress(Exception):
                 inner._connection = None  # type: ignore[union-attr]
             with contextlib.suppress(Exception):
                 inner.stop()  # type: ignore[union-attr]
-            with contextlib.suppress(Exception):
-                inner._thread.join(timeout=0.5)  # type: ignore[union-attr]
         else:  # pragma: no cover
             raw = getattr(inner, "_conn", None)
             if raw is not None and hasattr(raw, "close"):
