@@ -6,6 +6,10 @@ Changelog
 
 **Fixes:**
 
+- ``composite_key()`` and ``composite_index()`` on relation fields now use the
+  actual foreign-key columns in the generated index. Before, SQLite created
+  expression indexes over quoted relation names, so every row had the same
+  constant key and a unique composite key rejected the second row.
 - ``AsyncDatabase`` cleanup no longer deadlocks Python 3.12 when aiosqlite
   worker-thread startup or shutdown races with garbage collection. Destructor
   cleanup sends the shutdown sentinel without synchronously joining the worker.

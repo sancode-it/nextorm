@@ -1339,6 +1339,27 @@ class MultiConstrained(Entity):
     _idx_a_c_ = composite_index("a", "c")
 
 
+class ConstraintTarget(Entity):
+    code: PK[str]
+
+
+class ConstraintItem(Entity):
+    target: Single[ConstraintTarget] = Single()
+    slot: Req[int]
+    _ck_target_slot_ = composite_key("target", "slot")
+
+
+class UnknownConstraintItem(Entity):
+    slot: Req[int]
+    _ck_missing_slot_ = composite_key("missing", "slot")
+
+
+class UnresolvedConstraintItem(Entity):
+    target: Single["Missing"] = Single(column="custom_target_id")  # type: ignore[name-defined]  # noqa: F821, UP037
+    slot: Req[int]
+    _ck_target_slot_ = composite_key("target", "slot")
+
+
 class TestCompositeConstraints:
     def test_composite_key_gives_unique_index(self) -> None:
         table = entity_to_table(Booking)
@@ -1384,6 +1405,21 @@ class TestCompositeConstraints:
         assert "booking" in tables
         table = tables["booking"]
         assert any(i.unique and i.columns == ["slot", "room"] for i in table.indexes)
+
+    def test_composite_key_relation_uses_fk_column(self) -> None:
+        table = build_schema([ConstraintTarget, ConstraintItem])["constraintitem"]
+        idx = next(i for i in table.indexes if i.unique)
+        assert idx.columns == ["target_id", "slot"]
+
+    def test_composite_key_unknown_field_uses_field_name(self) -> None:
+        table = entity_to_table(UnknownConstraintItem)
+        idx = next(i for i in table.indexes if i.unique)
+        assert idx.columns == ["missing", "slot"]
+
+    def test_composite_key_unresolved_relation_uses_custom_fk_column(self) -> None:
+        table = entity_to_table(UnresolvedConstraintItem)
+        idx = next(i for i in table.indexes if i.unique)
+        assert idx.columns == ["custom_target_id", "slot"]
 
     def test_composite_key_ddl_postgres(self) -> None:
         r = PostgresRenderer()

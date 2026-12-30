@@ -5,7 +5,7 @@ from __future__ import annotations
 import typing
 from typing import Any
 
-from nextorm._relations import back_set, join_table
+from nextorm._relations import back_set, fk_columns, join_table
 from nextorm.entity import (
     Entity,
     _derive_composite_fk_cols,
@@ -253,10 +253,27 @@ def entity_to_table(
     for constraint in entity_cls._constraints_:
         cols = "__".join(constraint.fields)
         prefix = "unq" if constraint.unique else "idx"
+        index_columns: list[str] = []
+        for field_name in constraint.fields:
+            if field_name in entity_cls._fields_:
+                fi = entity_cls._fields_[field_name]
+                index_columns.append(fi.spec.column or field_name)
+                continue
+            constraint_ri = entity_cls._relations_.get(field_name)
+            if constraint_ri is None:
+                index_columns.append(field_name)
+                continue
+            target_cls = _resolve_target_cls(constraint_ri.spec.target, entities or [])
+            if target_cls is None:
+                target_cls = _resolve_entity_target(constraint_ri.spec.target)
+            if target_cls is None:
+                index_columns.append(constraint_ri.spec.column or f"{field_name}_id")
+            else:
+                index_columns.extend(fk_columns(constraint_ri, target_cls))
         table.indexes.append(
             Index(
                 name=f"{prefix}_{table_name}__{cols}",
-                columns=list(constraint.fields),
+                columns=index_columns,
                 unique=constraint.unique,
             )
         )
